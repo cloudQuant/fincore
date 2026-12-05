@@ -625,8 +625,8 @@ def _render(document: ReportDocument, language: str) -> str:
       <h1>{_escaped(title)}</h1>
       <p class="subtitle" {_i18n("subtitle", section=None)}>{subtitle}</p>
       <div class="chips">
-        <span class="chip"><b {_i18n("assets", section=None)}>{text["assets"]}</b><span>{asset_count}</span></span>
-        <span class="chip"><b {_i18n("dates", section=None)}>{text["dates"]}</b><span>{date_count}</span></span>
+        <span class="chip"><b {_i18n("assets", section=None)}>{text["assets"]}</b><span>{_escaped(asset_count)}</span></span>
+        <span class="chip"><b {_i18n("dates", section=None)}>{text["dates"]}</b><span>{_escaped(date_count)}</span></span>
         <span class="chip"><b {_i18n("generated", section=None)}>{text["generated"]}</b><span>{generated}</span></span>
         <span class="chip range"><b {_i18n("range", section=None)}>{text["range"]}</b><span>{_escaped(start)} → {_escaped(end)}</span></span>
       </div>

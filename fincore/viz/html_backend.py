@@ -82,7 +82,7 @@ tr:nth-child(even) { background: #f9fafb; }
                 formatted = f"{val:.4f}"
             else:
                 css = ""
-                formatted = str(val)
+                formatted = _html.escape(str(val))
             rows.append(f'<tr><th>{_html.escape(str(key))}</th><td class="{css}">{formatted}</td></tr>')
         table = "<table>\n" + "\n".join(rows) + "\n</table>"
         self._sections.append(table)
@@ -191,7 +191,11 @@ tr:nth-child(even) { background: #f9fafb; }
             s = pd.concat([s.head(max_rows // 2), s.tail(max_rows // 2)])
         rows = []
         for idx, val in s.items():
-            idx_str = str(idx)[:10] if hasattr(idx, "strftime") else str(idx)
-            val_str = f"{val:.6f}" if isinstance(val, float) else str(val)
+            idx_str = _html.escape(str(idx)[:10] if hasattr(idx, "strftime") else str(idx))
+            val_str = f"{val:.6f}" if isinstance(val, float) else _html.escape(str(val))
             rows.append(f"<tr><td>{idx_str}</td><td>{val_str}</td></tr>")
-        return f"<table><tr><th>{col_index}</th><th>{col_value}</th></tr>\n" + "\n".join(rows) + "\n</table>"
+        return (
+            f"<table><tr><th>{_html.escape(col_index)}</th><th>{_html.escape(col_value)}</th></tr>\n"
+            + "\n".join(rows)
+            + "\n</table>"
+        )

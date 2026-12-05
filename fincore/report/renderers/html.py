@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import math
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -71,14 +72,20 @@ def _section_html(section: ReportSection) -> str:
     return f'<section id="{html.escape(section.key)}"><h2>{html.escape(section.title)}</h2>{_metrics_html(section)}{tables}{series}{notes}</section>'
 
 
+_CLOSING_STYLE_RE = re.compile(r"</style", re.IGNORECASE)
+_CLOSING_SCRIPT_RE = re.compile(r"</script", re.IGNORECASE)
+
+
 def _asset_html(assets: Mapping[str, str]) -> str:
     blocks: list[str] = []
     for name, content in assets.items():
-        escaped_name = html.escape(name)
+        escaped_name = html.escape(name, quote=True)
         if name.endswith(".css"):
-            blocks.append(f'<style data-offline-asset="{escaped_name}">{content}</style>')
+            safe_css = _CLOSING_STYLE_RE.sub(lambda _m: "\\3c /style", content)
+            blocks.append(f'<style data-offline-asset="{escaped_name}">{safe_css}</style>')
         else:
-            blocks.append(f'<script data-offline-asset="{escaped_name}">{content}</script>')
+            safe_js = _CLOSING_SCRIPT_RE.sub(lambda _m: "<\\/script", content)
+            blocks.append(f'<script data-offline-asset="{escaped_name}">{safe_js}</script>')
     return "".join(blocks)
 
 
