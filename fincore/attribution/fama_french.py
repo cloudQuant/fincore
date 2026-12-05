@@ -189,6 +189,7 @@ class FamaFrenchModel:
             y = returns.to_numpy(dtype=float).ravel()
         else:
             y = np.asarray(returns, dtype=float).ravel()
+        y = y - float(self.risk_free_rate)
         X = factor_data[self.factors].values
 
         # Add constant for intercept  — shape (N, K+1)
@@ -202,6 +203,10 @@ class FamaFrenchModel:
             w = np.asarray(weights, dtype=float).ravel()
             if len(w) != len(y):
                 raise ValueError("weights length must match the number of observations")
+            if not np.all(np.isfinite(w)) or np.any(w < 0.0):
+                raise ValueError("WLS weights must be finite and non-negative")
+            if float(np.sum(w)) <= 0.0:
+                raise ValueError("WLS weights must have a positive sum")
             sqrt_w = np.sqrt(w)
             beta_coeffs, _ss_res, _, _ = np.linalg.lstsq(X_with_const * sqrt_w[:, None], y * sqrt_w, rcond=None)
         else:
@@ -474,33 +479,20 @@ def calculate_idiosyncratic_risk(
         Idiosyncratic volatility for each asset.
     """
     n_assets = returns.shape[1]
+    per_asset_fit = model is None or model._betas is None
+    base_model = model if model is not None else FamaFrenchModel()
+    rf = float(base_model.risk_free_rate)
 
-    if model is None:
-        model = FamaFrenchModel()
-        model.fit(returns.iloc[:, 0], factor_data)
-
-    # Calculate systematic and specific returns
-    market_returns = factor_data["MKT"].to_numpy(dtype=float)
-    rf = model.risk_free_rate
-
-    specific_volatilities = []
+    specific_volatilities: list[float] = []
 
     for i in range(n_assets):
         asset_returns = returns.iloc[:, i].to_numpy(dtype=float)
-
-        if model._betas is not None:
-            beta = model._betas.get("MKT", 1.0)  # Default to market beta
-
-            # Total return variance
-            total_return = asset_returns - rf
-            total_var = np.var(total_return)
-
-            # Systematic variance
-            systematic_var = (beta**2) * np.var(market_returns - rf)
-
-            # Idiosyncratic variance
-            idio_var = total_var - systematic_var
-
-            specific_volatilities.append(np.sqrt(idio_var) if idio_var > 0 else 0)
+        if per_asset_fit:
+            asset_model = FamaFrenchModel(model_type=base_model.model_type, risk_free_rate=rf)
+            fit_result = asset_model.fit(returns.iloc[:, i], factor_data)
+            residuals = fit_result["residuals"]
+        else:
+            residuals = (asset_returns - rf) - base_model.predict(factor_data)
+        specific_volatilities.append(float(np.std(residuals)))
 
     return pd.Series(specific_volatilities, index=returns.columns)
