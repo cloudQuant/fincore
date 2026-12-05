@@ -224,12 +224,16 @@ class DataProvider(ABC):
         start_dt = pd.to_datetime(start)
         end_dt = pd.to_datetime(end)
 
-        if start_dt >= end_dt:
-            raise ValueError("start date must be before end date")
-
         # Ensure we return Timestamp, not NaTType
         if pd.isna(start_dt) or pd.isna(end_dt):
             raise ValueError("Invalid date values")
+
+        try:
+            invalid_order = start_dt >= end_dt
+        except TypeError as exc:
+            raise ValueError("start and end dates must have compatible timezones") from exc
+        if invalid_order:
+            raise ValueError("start date must be before end date")
 
         return pd.Timestamp(start_dt), pd.Timestamp(end_dt)
 
@@ -305,10 +309,11 @@ class YahooFinanceProvider(DataProvider):
         assert self._yf is not None
         ticker = self._yf.Ticker(symbol)
 
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "start": start_dt,
             "end": end_dt,
             "interval": interval,
+            "auto_adjust": adjust,
             "progress": False,
         }
 
@@ -320,9 +325,6 @@ class YahooFinanceProvider(DataProvider):
 
         if data.empty:
             raise ValueError(f"No data found for symbol {symbol}")
-
-        # Rename columns to standard format
-        data.columns = [col.replace(" ", " ") for col in data.columns]
 
         return data
 
@@ -339,6 +341,9 @@ class YahooFinanceProvider(DataProvider):
         dict
             Symbol information.
         """
+        if self._client is not None and hasattr(self._client, "get_info"):
+            return cast("dict", self._client.get_info(symbol))
+
         assert self._yf is not None
         ticker = self._yf.Ticker(symbol)
         info = ticker.info
@@ -617,9 +622,8 @@ class TushareProvider(DataProvider):
         }
         data = data.rename(columns=column_map)
 
-        # Add Adj Close (same as Close for already adjusted data)
-        if adjust:
-            data["Adj Close"] = data["Close"]
+        # Always expose Adj Close so downstream column selection works when adjust=False
+        data["Adj Close"] = data["Close"]
 
         return data[["Open", "High", "Low", "Close", "Adj Close", "Volume"]]
 
@@ -761,12 +765,20 @@ class AkShareProvider(DataProvider):
                 "industry": "N/A",
             }
 
+        if isinstance(info, pd.DataFrame) and {"item", "value"}.issubset(info.columns):
+            item_map = dict(zip(info["item"].astype(str), info["value"], strict=False))
+        elif isinstance(info, dict):
+            raw_item = info.get("item", info)
+            item_map = raw_item if isinstance(raw_item, dict) else {}
+        else:
+            item_map = {}
+
         return {
             "symbol": symbol,
             # AkShare returns Chinese keys - map them to English field names
-            "name": info.get("item", {}).get("股票简称", "N/A"),  # Stock short name
-            "exchange": info.get("item", {}).get("交易所", "N/A"),  # Exchange name
-            "industry": info.get("item", {}).get("行业", "N/A"),  # Industry classification
+            "name": item_map.get("股票简称", "N/A"),  # Stock short name
+            "exchange": item_map.get("交易所", "N/A"),  # Exchange name
+            "industry": item_map.get("行业", "N/A"),  # Industry classification
         }
 
 
