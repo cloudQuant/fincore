@@ -271,9 +271,7 @@ class ResearchEvaluationResult:
         for name in RESULT_TABLES:
             table = self.table(name)
             destination = target / f"{name}.csv"
-            if name in {"labels", "signals"} and _write_repeated_utc_datetime_csv(
-                table, destination, **csv_options
-            ):
+            if name in {"labels", "signals"} and _write_repeated_utc_datetime_csv(table, destination, **csv_options):
                 continue
             table.to_csv(destination, **csv_options)
         if charts:
@@ -306,9 +304,7 @@ def _format_repeated_utc_datetime_chunk(values: pd.Series) -> np.ndarray | None:
     return formatted
 
 
-def _write_repeated_utc_datetime_csv(
-    frame: pd.DataFrame, path: Path, **csv_options: Any
-) -> bool:
+def _write_repeated_utc_datetime_csv(frame: pd.DataFrame, path: Path, **csv_options: Any) -> bool:
     """Write repeated UTC times in bounded chunks through pandas' CSV writer."""
 
     if csv_options != {"index": False, "encoding": "utf-8"}:
@@ -318,7 +314,7 @@ def _write_repeated_utc_datetime_csv(
     time_dtype = frame["time"].dtype
     if (
         type(time_dtype) is not pd.DatetimeTZDtype
-        or time_dtype.unit != "ns"
+        or time_dtype.unit not in {"s", "ms", "us", "ns"}
         or str(time_dtype.tz) != "UTC"
     ):
         return False
@@ -1884,6 +1880,7 @@ def evaluate_factor_research(
                 ic_rows.extend(period_ic)
                 quantile_rows.extend(period_quantile)
                 spread_rows.extend(period_spread)
+                turnover_rows.extend(period_turnover)
             stability_rows.extend(_stability_rows(name, blended, panel_index, normalized, diagnostics))
 
     evaluated_names = [*factor_names, *normalized.combinations]
@@ -1990,7 +1987,7 @@ def evaluate_factor_research(
                 "value": signal_value_values,
                 "processed_value": signal_processed_values,
                 "preprocess": signal_preprocess_values,
-                "group": signal_group_values,
+                "group": pd.Series(signal_group_values, dtype=object, copy=False),
             },
             copy=False,
         )

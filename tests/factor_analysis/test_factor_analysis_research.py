@@ -105,9 +105,7 @@ def _legacy_long_table_oracle(
     for label in labels:
         label_values = precomputed_returns[label].reindex(panel_index).to_numpy(dtype=float)
         label_parts.append(
-            pd.DataFrame(
-                {"time": row_times, "asset": row_assets, "period": label, "value": label_values}
-            )
+            pd.DataFrame({"time": row_times, "asset": row_assets, "period": label, "value": label_values})
         )
 
     signal_parts = []
@@ -123,7 +121,10 @@ def _legacy_long_table_oracle(
                     "value": adjusted,
                     "processed_value": adjusted.copy(),
                     "preprocess": "none",
-                    "group": np.array([groups[asset] for asset in row_assets], dtype=object),
+                    "group": pd.Series(
+                        np.array([groups[asset] for asset in row_assets], dtype=object),
+                        dtype=object,
+                    ),
                 }
             )
         )
@@ -414,9 +415,7 @@ def test_validate_factors_accepts_repeated_assets() -> None:
         names=("time", "asset"),
     )
     factors = pd.DataFrame({"momentum": (1.0, 2.0, 3.0, 4.0)}, index=index)
-    spec = research.normalize_research_evaluation_spec(
-        {"targets": ("A", "B"), "start": dates[0], "end": dates[-1]}
-    )
+    spec = research.normalize_research_evaluation_spec({"targets": ("A", "B"), "start": dates[0], "end": dates[-1]})
 
     validated = research._validate_factors(factors, spec)
 
@@ -606,17 +605,11 @@ def test_long_tables_match_legacy_concat_contract_without_input_aliases(
         )
 
     assert sorted((rows, dtype) for rows, dtype, _ in allocation_events) == sorted(
-        [(output_rows, "object")] * 4
-        + [(output_rows, "float64")] * 3
-        + [(output_rows, "int64")]
+        [(output_rows, "object")] * 4 + [(output_rows, "float64")] * 3 + [(output_rows, "int64")]
     )
-    assert all(
-        state == (6, 3, True, True) for _, _, state in allocation_events
-    )
+    assert all(state == (6, 3, True, True) for _, _, state in allocation_events)
 
-    expected_labels, expected_signals = _legacy_long_table_oracle(
-        factors, precomputed_returns, groups, labels
-    )
+    expected_labels, expected_signals = _legacy_long_table_oracle(factors, precomputed_returns, groups, labels)
     pd.testing.assert_frame_equal(result.labels, expected_labels)
     pd.testing.assert_frame_equal(result.signals, expected_signals)
     assert result.labels.columns.tolist() == ["time", "asset", "period", "value"]
@@ -657,9 +650,7 @@ def test_long_tables_match_legacy_concat_contract_without_input_aliases(
     pd.testing.assert_frame_equal(factors, original_factors)
     pd.testing.assert_frame_equal(precomputed_returns, original_returns)
     assert groups == original_groups
-    assert not np.shares_memory(
-        result.signals["value"].to_numpy(copy=False), factors.to_numpy(dtype=float, copy=False)
-    )
+    assert not np.shares_memory(result.signals["value"].to_numpy(copy=False), factors.to_numpy(dtype=float, copy=False))
     assert not np.shares_memory(
         result.labels["value"].to_numpy(copy=False),
         precomputed_returns.to_numpy(dtype=float, copy=False),
@@ -723,9 +714,7 @@ def test_combination_errors_are_rejected() -> None:
     assert excinfo.value.code == "combination_name_conflict"
 
 
-def test_export_writes_tables_and_manifest_and_refuses_overwrite(
-    tmp_path, monkeypatch
-) -> None:
+def test_export_writes_tables_and_manifest_and_refuses_overwrite(tmp_path, monkeypatch) -> None:
     panel = _panel()
     result = research.evaluate_factor_research(_factor(panel), **_inputs(panel, _spec(panel)))
 
@@ -764,9 +753,7 @@ def test_export_writes_tables_and_manifest_and_refuses_overwrite(
         assert (chart_target / "quantile_returns.png").exists()
 
 
-def test_repeated_utc_time_csv_matches_pandas_bytes_and_keeps_frame_unchanged(
-    tmp_path, monkeypatch
-) -> None:
+def test_repeated_utc_time_csv_matches_pandas_bytes_and_keeps_frame_unchanged(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(research, "_EXPORT_CSV_CHUNK_CELLS", 32)
     times = pd.to_datetime(
         [
@@ -795,9 +782,7 @@ def test_repeated_utc_time_csv_matches_pandas_bytes_and_keeps_frame_unchanged(
     frame.to_csv(expected, index=False, encoding="utf-8")
     path = tmp_path / "utc.csv"
 
-    assert research._write_repeated_utc_datetime_csv(
-        frame, path, index=False, encoding="utf-8"
-    )
+    assert research._write_repeated_utc_datetime_csv(frame, path, index=False, encoding="utf-8")
 
     assert path.read_bytes() == expected.getvalue()
     assert id(frame) == original_identity
@@ -808,9 +793,7 @@ def test_repeated_utc_time_csv_falls_back_for_unsupported_types_and_options(tmp_
     times = pd.date_range("2025-01-01", periods=3, tz="UTC")
     frames = [
         pd.DataFrame({"time": pd.date_range("2025-01-01", periods=3), "value": [1.0, 2.0, 3.0]}),
-        pd.DataFrame(
-            {"time": pd.date_range("2025-01-01", periods=3, tz="America/New_York"), "value": [1.0, 2.0, 3.0]}
-        ),
+        pd.DataFrame({"time": pd.date_range("2025-01-01", periods=3, tz="America/New_York"), "value": [1.0, 2.0, 3.0]}),
         pd.DataFrame({"time": pd.Categorical(times), "value": [1.0, 2.0, 3.0]}),
     ]
     for position, frame in enumerate(frames):
@@ -824,22 +807,18 @@ def test_repeated_utc_time_csv_falls_back_for_unsupported_types_and_options(tmp_
         encoding="utf-8",
         sep=";",
     )
-def test_repeated_utc_time_csv_handles_all_nat_and_all_unique_chunks(
-    tmp_path, monkeypatch
-) -> None:
+
+
+def test_repeated_utc_time_csv_handles_all_nat_and_all_unique_chunks(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(research, "_EXPORT_CSV_CHUNK_CELLS", 8)
-    all_nat = pd.DataFrame(
-        {"time": pd.to_datetime([None] * 8, utc=True), "value": np.arange(8, dtype=float)}
-    )
+    all_nat = pd.DataFrame({"time": pd.to_datetime([None] * 8, utc=True), "value": np.arange(8, dtype=float)})
     formatted_nat = research._format_repeated_utc_datetime_chunk(all_nat["time"])
     assert formatted_nat is not None
     assert formatted_nat.tolist() == [""] * len(all_nat)
     expected_nat = io.BytesIO()
     all_nat.to_csv(expected_nat, index=False, encoding="utf-8")
     nat_path = tmp_path / "all-nat.csv"
-    assert research._write_repeated_utc_datetime_csv(
-        all_nat, nat_path, index=False, encoding="utf-8"
-    )
+    assert research._write_repeated_utc_datetime_csv(all_nat, nat_path, index=False, encoding="utf-8")
     assert nat_path.read_bytes() == expected_nat.getvalue()
 
     all_unique = pd.DataFrame(
@@ -852,9 +831,7 @@ def test_repeated_utc_time_csv_handles_all_nat_and_all_unique_chunks(
     expected_unique = io.BytesIO()
     all_unique.to_csv(expected_unique, index=False, encoding="utf-8")
     unique_path = tmp_path / "all-unique.csv"
-    assert research._write_repeated_utc_datetime_csv(
-        all_unique, unique_path, index=False, encoding="utf-8"
-    )
+    assert research._write_repeated_utc_datetime_csv(all_unique, unique_path, index=False, encoding="utf-8")
     assert unique_path.read_bytes() == expected_unique.getvalue()
 
 
@@ -894,3 +871,28 @@ def test_insufficient_assets_are_reported_as_diagnostics() -> None:
     assert result.status == "UNEVALUABLE"
     assert int(result.ic_summary["n_dates"].iloc[0]) == 0
     assert "insufficient_assets" in set(result.diagnostics["code"])
+
+
+def test_combination_factors_populate_turnover_table_and_preserve_group_object_dtype() -> None:
+    panel = _panel(n_dates=10, n_assets=12)
+    f1 = _factor(panel, name="f1")
+    f2 = f1.rename(columns={"f1": "f2"}) * -0.5
+    factors = pd.concat([f1, f2], axis=1)
+    groups = {asset: ("even" if idx % 2 == 0 else "odd") for idx, asset in enumerate(panel["assets"])}
+    spec = _spec(
+        panel,
+        periods=(1, 2),
+        combinations={"combo": {"f1": 0.7, "f2": 0.3}},
+    )
+
+    result = research.evaluate_factor_research(
+        factors,
+        **_inputs(panel, spec, groups=groups),
+    )
+
+    assert result.signals["group"].dtype == np.dtype(object)
+    turnover_factors = set(result.turnover["factor"].unique())
+    assert {"f1", "f2", "combo"} <= turnover_factors
+    combo_turnover = result.turnover[result.turnover["factor"] == "combo"]
+    assert set(combo_turnover["period"].unique()) == {"1D", "2D"}
+    assert len(combo_turnover) > 0
