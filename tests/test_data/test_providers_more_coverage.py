@@ -209,3 +209,50 @@ def test_akshare_provider_empty_data_raises(monkeypatch) -> None:
 
     with pytest.raises(ValueError, match="No data found for symbol"):
         provider.fetch("000001", start="2024-01-01", end="2024-01-31")
+
+
+def test_alpha_vantage_redacts_api_key_in_errors_logs_and_closes_session(monkeypatch, caplog) -> None:
+    import requests
+
+    from fincore.data.providers import AlphaVantageProvider, BatchFetchError
+
+    secret = "SUPER_SECRET_AV_KEY_999"
+    closed = {"called": False}
+
+    with AlphaVantageProvider(api_key=secret) as provider:
+        orig_close = provider._session.close
+
+        def track_close() -> None:
+            closed["called"] = True
+            orig_close()
+
+        monkeypatch.setattr(provider._session, "close", track_close)
+
+        def fail_http(*_args, **_kwargs):
+            raise requests.exceptions.HTTPError(
+                f"500 Server Error for url: https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=AAPL&apikey={secret}"
+            )
+
+        monkeypatch.setattr(provider._session, "get", fail_http)
+        with pytest.raises(BatchFetchError) as exc_info:
+            provider.fetch_multiple(["AAPL"], start="2024-01-01", end="2024-01-31", strict=True)
+
+        cause = exc_info.value.errors["AAPL"]
+        assert secret not in str(cause)
+        assert "apikey=***" in str(cause)
+        assert cause.__cause__ is None
+        assert secret not in caplog.text
+
+        class _BadJsonResp:
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self):
+                raise ValueError(f"Expecting value from url with key {secret}")
+
+        monkeypatch.setattr(provider._session, "get", lambda *_a, **_kw: _BadJsonResp())
+        with pytest.raises(ValueError, match="invalid JSON") as json_exc:
+            provider.get_info("AAPL")
+        assert secret not in str(json_exc.value)
+
+    assert closed["called"] is True

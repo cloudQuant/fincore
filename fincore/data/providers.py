@@ -10,8 +10,10 @@ Provides a unified interface for fetching financial data from various sources:
 from __future__ import annotations
 
 import logging
+import re
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote
 
 import pandas as pd
 
@@ -353,6 +355,20 @@ class YahooFinanceProvider(DataProvider):
         }
 
 
+_APIKEY_QUERY_RE = re.compile(r"([?&]apikey=)[^&\s\"']+", re.IGNORECASE)
+
+
+def _sanitize_provider_error(message: str, secret: str | None = None) -> str:
+    """Redact API credentials from HTTP/JSON exception messages before logging or raising."""
+    sanitized = _APIKEY_QUERY_RE.sub(r"\1***", message)
+    if secret:
+        sanitized = sanitized.replace(secret, "***")
+        encoded_secret = quote(secret, safe="")
+        if encoded_secret and encoded_secret != secret:
+            sanitized = sanitized.replace(encoded_secret, "***")
+    return sanitized
+
+
 class AlphaVantageProvider(DataProvider):
     """Alpha Vantage data provider.
 
@@ -386,6 +402,36 @@ class AlphaVantageProvider(DataProvider):
         self.outputsize = outputsize
         self._session = self._requests.Session()
 
+    def close(self) -> None:
+        """Close the underlying HTTP session."""
+        close_fn = getattr(self._session, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    def __enter__(self) -> AlphaVantageProvider:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def _request_json(self, params: dict[str, str]) -> dict[str, Any]:
+        request_exc = getattr(getattr(self._requests, "exceptions", None), "RequestException", OSError)
+        try:
+            response = self._session.get(self.BASE_URL, params=params, timeout=HTTP_TIMEOUT)
+            raise_for_status = getattr(response, "raise_for_status", None)
+            if callable(raise_for_status):
+                raise_for_status()
+            payload = response.json()
+        except ValueError as exc:
+            sanitized = _sanitize_provider_error(str(exc), self.api_key)
+            raise ValueError(f"Alpha Vantage returned invalid JSON: {sanitized}") from None
+        except (request_exc, ConnectionError, TimeoutError, OSError, RuntimeError) as exc:
+            sanitized = _sanitize_provider_error(str(exc), self.api_key)
+            raise ConnectionError(f"Alpha Vantage request failed: {sanitized}") from None
+        if not isinstance(payload, dict):
+            raise ValueError("Alpha Vantage returned non-object JSON payload")
+        return payload
+
     def fetch(
         self,
         symbol: str,
@@ -413,8 +459,7 @@ class AlphaVantageProvider(DataProvider):
             "apikey": self.api_key,
         }
 
-        response = self._session.get(self.BASE_URL, params=params, timeout=HTTP_TIMEOUT)
-        data = response.json()
+        data = self._request_json(params)
 
         # Parse response
         time_key = {
@@ -423,8 +468,10 @@ class AlphaVantageProvider(DataProvider):
             "TIME_SERIES_MONTHLY": "Monthly Time Series",
         }.get(function)
 
-        if time_key not in data:
-            error = data.get("Note", data.get("Error Message", "Unknown error"))
+        if time_key is None or time_key not in data:
+            error = _sanitize_provider_error(
+                str(data.get("Note", data.get("Error Message", "Unknown error"))), self.api_key
+            )
             raise ValueError(f"Alpha Vantage error: {error}")
 
         time_series = data[time_key]
@@ -453,8 +500,7 @@ class AlphaVantageProvider(DataProvider):
             "apikey": self.api_key,
         }
 
-        response = self._session.get(self.BASE_URL, params=params, timeout=HTTP_TIMEOUT)
-        info = response.json()
+        info = self._request_json(params)
 
         return {
             "symbol": symbol,
