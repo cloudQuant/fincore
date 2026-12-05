@@ -30,11 +30,27 @@ def write_pdf(document: ReportDocument, target: str | Path) -> ArtifactBundle:
     with tempfile.TemporaryDirectory(prefix="fincore-report-") as temporary_directory:
         html_path = Path(temporary_directory) / "report.html"
         html_path.write_text(render_html(document), encoding="utf-8")
+        target_uri = html_path.resolve().as_uri()
+
+        def _restrict_navigation(route: object) -> None:
+            request = getattr(route, "request", None)
+            url = str(getattr(request, "url", ""))
+            if url == target_uri or url.startswith(("data:", "blob:", "about:")):
+                continue_fn = getattr(route, "continue_", None)
+                if callable(continue_fn):
+                    continue_fn()
+                return
+            abort_fn = getattr(route, "abort", None)
+            if callable(abort_fn):
+                abort_fn("blockedbyclient")
+
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={"width": 1200, "height": 900})
-                page.goto(html_path.resolve().as_uri(), wait_until="networkidle", timeout=60000)
+                if hasattr(page, "route"):
+                    page.route("**/*", _restrict_navigation)
+                page.goto(target_uri, wait_until="networkidle", timeout=60000)
                 page.pdf(
                     path=str(output),
                     format="A4",
