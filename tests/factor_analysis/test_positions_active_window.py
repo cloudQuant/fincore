@@ -10,9 +10,7 @@ from pandas.tseries.offsets import BDay, CustomBusinessDay
 from fincore.factor_analysis import portfolio
 
 
-def _legacy_positions(
-    weights: pd.Series, period: pd.Timedelta | object, freq: object = None
-) -> pd.DataFrame:
+def _legacy_positions(weights: pd.Series, period: pd.Timedelta | object, freq: object = None) -> pd.DataFrame:
     """The pre-G11 positions algorithm, retained as an independent oracle."""
 
     copied = portfolio._require_weight_series(weights)
@@ -34,9 +32,7 @@ def _legacy_positions(
             assets_weights = weights_frame.loc[timestamp].copy(deep=True)
             if not isinstance(assets_weights, pd.Series):
                 raise ValueError("weights must contain at most one row per date and asset")
-            expires_at = portfolio.add_custom_calendar_timedelta(
-                timestamp, holding_period, calendar
-            )
+            expires_at = portfolio.add_custom_calendar_timedelta(timestamp, holding_period, calendar)
             active.append((expires_at, assets_weights))
 
         if active and active[0][0] <= timestamp:
@@ -52,9 +48,7 @@ def _legacy_positions(
     return result.fillna(0.0)
 
 
-def _weights(
-    dates: pd.DatetimeIndex, assets: list[object], values: np.ndarray
-) -> pd.Series:
+def _weights(dates: pd.DatetimeIndex, assets: list[object], values: np.ndarray) -> pd.Series:
     index = pd.MultiIndex.from_product((dates, assets), names=("date", "asset"))
     return pd.Series(np.asarray(values).reshape(-1), index=index)
 
@@ -128,12 +122,8 @@ def test_float64_positions_match_legacy_bits_with_missing_and_infinite_values() 
 
 
 def test_positions_keep_one_expiry_pop_for_colliding_weekend_expiries() -> None:
-    dates = pd.DatetimeIndex(
-        ["2024-03-01 15:00:00+00:00", "2024-03-02 15:00:00+00:00"]
-    )
-    index = pd.MultiIndex.from_tuples(
-        [(dates[0], "A"), (dates[1], "B")], names=("date", "asset")
-    )
+    dates = pd.DatetimeIndex(["2024-03-01 15:00:00+00:00", "2024-03-02 15:00:00+00:00"])
+    index = pd.MultiIndex.from_tuples([(dates[0], "A"), (dates[1], "B")], names=("date", "asset"))
     weights = pd.Series([1.0, 2.0], index=index, dtype=np.float64)
 
     actual = portfolio.positions(weights, "1D", freq=BDay())
@@ -211,9 +201,7 @@ def test_float64_positions_match_legacy_bits_for_sparse_unsorted_assets() -> Non
 
 def test_float64_positions_keep_zero_and_negative_zero_output_bits() -> None:
     dates = pd.date_range("2024-10-01", periods=4, freq=BDay(), tz="UTC")
-    values = np.array(
-        [[0.0, -0.0], [-0.0, 0.0], [0.0, 0.0], [-0.0, -0.0]], dtype=np.float64
-    )
+    values = np.array([[0.0, -0.0], [-0.0, 0.0], [0.0, 0.0], [-0.0, -0.0]], dtype=np.float64)
     weights = _weights(dates, ["A", "B"], values)
 
     actual = portfolio.positions(weights, "2D", freq=BDay())
@@ -299,9 +287,7 @@ def test_positions_fall_back_for_series_subclasses() -> None:
 
 def test_positions_duplicate_date_asset_keeps_unstack_error_contract() -> None:
     timestamp = pd.Timestamp("2024-07-01", tz="UTC")
-    index = pd.MultiIndex.from_tuples(
-        [(timestamp, "A"), (timestamp, "A")], names=("date", "asset")
-    )
+    index = pd.MultiIndex.from_tuples([(timestamp, "A"), (timestamp, "A")], names=("date", "asset"))
     weights = pd.Series([1.0, 2.0], index=index, dtype=np.float64)
 
     with pytest.raises(ValueError) as actual_error:

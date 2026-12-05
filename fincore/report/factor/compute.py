@@ -33,16 +33,12 @@ def _scalar_metrics(value: pd.Series | pd.DataFrame, *, prefix: str) -> dict[str
 def _turnover_by_quantile(quantile_turnover: Mapping[int, pd.DataFrame]) -> pd.DataFrame:
     """Mean turnover per quantile, using already computed turnover tables."""
 
-    table = pd.DataFrame(
-        {f"{lag}D": values.mean() for lag, values in sorted(quantile_turnover.items())}
-    )
+    table = pd.DataFrame({f"{lag}D": values.mean() for lag, values in sorted(quantile_turnover.items())})
     table.index.name = "factor_quantile"
     return table
 
 
-def _coverage_metrics(
-    factor_data: pd.DataFrame, forward_periods: tuple[str, ...]
-) -> dict[str, Any]:
+def _coverage_metrics(factor_data: pd.DataFrame, forward_periods: tuple[str, ...]) -> dict[str, Any]:
     observed = len(factor_data)
     finite = int(factor_data["factor"].notna().sum())
     metrics: dict[str, Any] = {
@@ -89,8 +85,7 @@ def build_factor_report(model: FactorAnalysisModel, *, title: str = "Factor Anal
     mean_information_coefficient = model.mean_information_coefficient
     result_fingerprint = model.result_fingerprint
     cumulative_series = {
-        f"factor_cumulative_returns.{period}": values
-        for period, values in factor_cumulative_returns.items()
+        f"factor_cumulative_returns.{period}": values for period, values in factor_cumulative_returns.items()
     }
     cumulative_units = dict.fromkeys(cumulative_series, "growth_multiple")
     cumulative_legends = {
@@ -106,9 +101,7 @@ def build_factor_report(model: FactorAnalysisModel, *, title: str = "Factor Anal
     autocorrelation: dict[object, pd.Series] = {
         int(lag): rank_autocorrelation[lag] for lag in rank_autocorrelation.columns
     }
-    turnover_input: dict[object, pd.DataFrame] = {
-        int(lag): values for lag, values in quantile_turnover.items()
-    }
+    turnover_input: dict[object, pd.DataFrame] = {int(lag): values for lag, values in quantile_turnover.items()}
     turnover_summary, autocorrelation_summary = build_turnover_tables(autocorrelation, turnover_input)
     turnover_by_quantile = _turnover_by_quantile(quantile_turnover)
 

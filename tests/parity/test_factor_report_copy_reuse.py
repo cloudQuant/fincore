@@ -53,15 +53,11 @@ def _uncached_public_api_reference(model: Any, *, title: str) -> Any:
 
     periods = tuple(str(period) for period in model.forward_periods)
     cumulative_series = {
-        f"factor_cumulative_returns.{period}": values
-        for period, values in model.factor_cumulative_returns.items()
+        f"factor_cumulative_returns.{period}": values for period, values in model.factor_cumulative_returns.items()
     }
     cumulative_units = dict.fromkeys(cumulative_series, "growth_multiple")
     cumulative_legends = {
-        key: f"Factor {period}"
-        for key, period in (
-            (key, key.rsplit(".", maxsplit=1)[-1]) for key in cumulative_series
-        )
+        key: f"Factor {period}" for key, period in ((key, key.rsplit(".", maxsplit=1)[-1]) for key in cumulative_series)
     }
     ic_series = {f"ic.{period}": model.information_coefficient[period] for period in periods}
     ic_units = dict.fromkeys(ic_series, "correlation")
@@ -69,18 +65,12 @@ def _uncached_public_api_reference(model: Any, *, title: str) -> Any:
 
     information_summary = build_information_table(model.information_coefficient)
     quantile_statistics = build_quantile_statistics_table(model.factor_data)
-    returns_summary = build_returns_table(
-        model.alpha_beta, model.mean_returns_by_quantile, model.mean_return_spread
-    )
+    returns_summary = build_returns_table(model.alpha_beta, model.mean_returns_by_quantile, model.mean_return_spread)
     autocorrelation: dict[object, pd.Series] = {
         int(lag): model.rank_autocorrelation[lag] for lag in model.rank_autocorrelation.columns
     }
-    turnover_input: dict[object, pd.DataFrame] = {
-        int(lag): values for lag, values in model.quantile_turnover.items()
-    }
-    turnover_summary, autocorrelation_summary = build_turnover_tables(
-        autocorrelation, turnover_input
-    )
+    turnover_input: dict[object, pd.DataFrame] = {int(lag): values for lag, values in model.quantile_turnover.items()}
+    turnover_summary, autocorrelation_summary = build_turnover_tables(autocorrelation, turnover_input)
     turnover_by_quantile = pd.DataFrame(
         {f"{lag}D": values.mean() for lag, values in sorted(model.quantile_turnover.items())}
     )
@@ -96,16 +86,12 @@ def _uncached_public_api_reference(model: Any, *, title: str) -> Any:
     }
     for period in model.forward_periods:
         if period in model.factor_data.columns:
-            coverage_metrics[f"forward_return_count.{period}"] = int(
-                model.factor_data[period].notna().sum()
-            )
+            coverage_metrics[f"forward_return_count.{period}"] = int(model.factor_data[period].notna().sum())
 
     summary_metrics: dict[str, Any] = {
         "forward_period_count": len(periods),
         "result_fingerprint": model.result_fingerprint,
-        **_scalar_metrics(
-            model.mean_information_coefficient, prefix="mean_information_coefficient"
-        ),
+        **_scalar_metrics(model.mean_information_coefficient, prefix="mean_information_coefficient"),
         **coverage_metrics,
     }
     summary_tables = {

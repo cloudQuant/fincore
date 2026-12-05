@@ -611,9 +611,7 @@ def _analyze_factor(
     }
     if include_portfolio_inputs:
         first_period = selected_periods[0]
-        daily_cumulative, daily_returns = portfolio._daily_cumulative_returns(
-            cumulative[first_period]
-        )
+        daily_cumulative, daily_returns = portfolio._daily_cumulative_returns(cumulative[first_period])
         portfolio_inputs = portfolio._build_factor_portfolio_inputs_from_outputs(
             factor_data=analysis_data,
             daily_cumulative=daily_cumulative,

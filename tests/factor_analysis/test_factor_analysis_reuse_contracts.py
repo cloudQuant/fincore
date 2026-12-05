@@ -147,9 +147,7 @@ def test_cached_portfolio_projection_matches_builder_and_isolates_inputs() -> No
         "benchmark_period",
         "weights",
     )
-    assert tuple(signature(portfolio.build_factor_portfolio_inputs).parameters) == (
-        expected_parameters
-    )
+    assert tuple(signature(portfolio.build_factor_portfolio_inputs).parameters) == (expected_parameters)
     for actual in (projected, public):
         pd.testing.assert_series_equal(actual.returns, expected.returns, check_exact=True)
         pd.testing.assert_frame_equal(actual.positions, expected.positions, check_exact=True)
@@ -276,16 +274,13 @@ def test_analyze_factor_builds_one_weight_vector_and_reuses_it(monkeypatch: pyte
 
     assert weight_calls, "analysis must construct weights"
     assert all(
-        (call["demeaned"], call["group_adjust"], call["equal_weight"]) == (True, True, False)
-        for call in weight_calls
+        (call["demeaned"], call["group_adjust"], call["equal_weight"]) == (True, True, False) for call in weight_calls
     )
     assert all(public_calls.values()), "all exposed portfolio calculations should be exercised"
     assert len(public_calls["cumulative"]) == 1
     assert len(public_calls["positions"]) == 1
     assert len(projection_calls) == 1
-    projected_daily_curve, projected_daily_returns = portfolio._daily_cumulative_returns(
-        expected_cumulative
-    )
+    projected_daily_curve, projected_daily_returns = portfolio._daily_cumulative_returns(expected_cumulative)
     pd.testing.assert_series_equal(
         projection_calls[0]["daily_cumulative"],
         projected_daily_curve,

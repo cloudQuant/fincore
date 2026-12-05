@@ -292,15 +292,16 @@ def calc_distribution_stats(x: np.ndarray | pd.Series) -> pd.Series:
         Series containing mean, median, std, as well as 5, 25, 75 and
         95 percentiles of passed in values.
     """
+    p75, p25 = np.percentile(x, [75, 25])
     return pd.Series(
         {
             "mean": np.mean(x),
             "median": np.median(x),
             "std": np.std(x),
             "5%": np.percentile(x, 5),
-            "25%": np.percentile(x, 25),
-            "75%": np.percentile(x, 75),
+            "25%": p25,
+            "75%": p75,
             "95%": np.percentile(x, 95),
-            "IQR": np.subtract.reduce(np.percentile(x, [75, 25])),
+            "IQR": p75 - p25,
         }
     )

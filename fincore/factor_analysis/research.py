@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
@@ -1221,7 +1221,7 @@ def _evaluate_period(
     group_map: Mapping[object, object],
     spec: ResearchEvaluationSpec,
     diagnostics: list[dict[str, object]],
-) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
+) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
     ic_rows: list[dict[str, object]] = []
     quantile_rows: list[dict[str, object]] = []
     spread_rows: list[dict[str, object]] = []
@@ -1295,7 +1295,7 @@ def _evaluate_period(
 
     grouped = data.groupby(level="date", observed=False, sort=True)
     counts = grouped["factor"].size()
-    pearson: dict[object, float] = {}
+    pearson: dict[Any, float] = {}
     skipped_dates = 0
     for date, group in grouped:
         if len(group) < spec.min_assets:
@@ -1888,10 +1888,14 @@ def evaluate_factor_research(
     summary_lookup: dict[tuple[str, str], dict[str, object]] = {}
     for name in evaluated_names:
         for label in labels:
-            period_ic = [row["ic"] for row in ic_rows if row["factor"] == name and row["period"] == label]
-            period_rank = [row["rank_ic"] for row in ic_rows if row["factor"] == name and row["period"] == label]
-            mean_ic, std_ic, icir, n_dates = _summary(period_ic)
-            mean_rank, std_rank, rank_icir, _ = _summary(period_rank)
+            ic_values = [
+                cast("float", row["ic"]) for row in ic_rows if row["factor"] == name and row["period"] == label
+            ]
+            rank_ic_values = [
+                cast("float", row["rank_ic"]) for row in ic_rows if row["factor"] == name and row["period"] == label
+            ]
+            mean_ic, std_ic, icir, n_dates = _summary(ic_values)
+            mean_rank, std_rank, rank_icir, _ = _summary(rank_ic_values)
             row: dict[str, object] = {
                 "factor": name,
                 "period": label,
@@ -2144,7 +2148,7 @@ def evaluate_factor_research(
         "signal_rows": len(signals),
         "ic_rows": len(ic_table),
         "ic_observations": int(np.isfinite(ic_table["ic"].to_numpy(dtype=float)).sum()) if len(ic_table) else 0,
-        "evaluable_factor_periods": int(sum(1 for row in summary_rows if int(row["n_dates"]) > 0)),
+        "evaluable_factor_periods": sum(1 for row in summary_rows if int(cast("int", row["n_dates"])) > 0),
         "diagnostics": len(diagnostics_table),
     }
     manifest = {
@@ -2214,10 +2218,10 @@ def _comparison_rows(
         for label in labels:
             left_row = summary_lookup.get((left, label), {})
             right_row = summary_lookup.get((right, label), {})
-            left_mean = float(left_row.get("mean_ic", math.nan))
-            right_mean = float(right_row.get("mean_ic", math.nan))
-            left_icir = float(left_row.get("icir", math.nan))
-            right_icir = float(right_row.get("icir", math.nan))
+            left_mean = float(cast("float", left_row.get("mean_ic", math.nan)))
+            right_mean = float(cast("float", right_row.get("mean_ic", math.nan)))
+            left_icir = float(cast("float", left_row.get("icir", math.nan)))
+            right_icir = float(cast("float", right_row.get("icir", math.nan)))
             rows.append(
                 {
                     "comparison": name,
@@ -2232,8 +2236,8 @@ def _comparison_rows(
                     "mean_ic_right": right_mean,
                     "icir_left": left_icir,
                     "icir_right": right_icir,
-                    "n_dates_left": int(left_row.get("n_dates", 0)),
-                    "n_dates_right": int(right_row.get("n_dates", 0)),
+                    "n_dates_left": int(cast("int", left_row.get("n_dates", 0))),
+                    "n_dates_right": int(cast("int", right_row.get("n_dates", 0))),
                 }
             )
     return rows
@@ -2261,7 +2265,9 @@ def _coverage_rows(
         evaluable = int(np.count_nonzero(np.isfinite(values) & label_any))
         direction: object = int(directions[name]) if kind == "factor" else None
         observed = [
-            int(summary_lookup[(name, label)]["n_dates"]) for label in labels if (name, label) in summary_lookup
+            int(cast("int", summary_lookup[(name, label)]["n_dates"]))
+            for label in labels
+            if (name, label) in summary_lookup
         ]
         if not observed or all(count == 0 for count in observed):
             status = "UNEVALUABLE"
@@ -2289,7 +2295,9 @@ def _overall_status(
     summary_lookup: Mapping[tuple[str, str], Mapping[str, object]],
     labels: Sequence[str],
 ) -> str:
-    evaluated = [any(int(summary_lookup[(name, label)]["n_dates"]) > 0 for label in labels) for name in factor_names]
+    evaluated = [
+        any(int(cast("int", summary_lookup[(name, label)]["n_dates"])) > 0 for label in labels) for name in factor_names
+    ]
     if evaluated and all(evaluated):
         return "OK"
     if any(evaluated):

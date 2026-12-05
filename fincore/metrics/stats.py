@@ -532,8 +532,8 @@ def relative_win_rate(
     if total == 0:
         return np.nan
 
-    win_count = np.sum(ret_arr[mask] > fac_arr[mask])
-    return float(win_count / total)
+    win_count = int(np.sum(ret_arr[mask] > fac_arr[mask]))
+    return float(win_count / int(total))
 
 
 def r_cubed(

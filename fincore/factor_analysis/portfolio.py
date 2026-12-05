@@ -38,9 +38,7 @@ def _require_weight_series(weights: pd.Series) -> pd.Series:
 _POSITIONS_ACTIVE_SCRATCH_BUDGET = 8 * 1024 * 1024
 
 
-def _float64_position_frame_values(
-    weights: pd.Series, weights_frame: pd.DataFrame
-) -> np.ndarray | None:
+def _float64_position_frame_values(weights: pd.Series, weights_frame: pd.DataFrame) -> np.ndarray | None:
     """Return the frame's float64 view only for the standard pandas layout.
 
     The positions fast path depends on a single NumPy-backed pandas block and
@@ -112,9 +110,7 @@ def _positions_float64_fastpath(
     for output_position, timestamp in enumerate(position_index):
         if timestamp in weights_frame.index:
             row_position = weights_frame.index.get_loc(timestamp)
-            expires_at = cast(
-                "pd.Timestamp", add_custom_calendar_timedelta(timestamp, holding_period, calendar)
-            )
+            expires_at = cast("pd.Timestamp", add_custom_calendar_timedelta(timestamp, holding_period, calendar))
             active.append((expires_at, timestamp, frame_values[row_position]))
 
         # Keep the existing lifecycle: at most one expired trade is removed
@@ -282,7 +278,7 @@ def _factor_portfolio_returns(
     equal_weight: bool,
     quantiles: Sequence[int] | None,
     groups: Sequence[str] | None,
-    weights: "pd.Series | None" = None,
+    weights: pd.Series | None = None,
 ) -> pd.Series:
     """Compute one non-cumulative factor-portfolio return series on a copy."""
 
@@ -313,7 +309,7 @@ def factor_cumulative_returns(
     equal_weight: bool = False,
     quantiles: Sequence[int] | None = None,
     groups: Sequence[str] | None = None,
-    weights: "pd.Series | None" = None,
+    weights: pd.Series | None = None,
 ) -> pd.Series:
     """Simulate and compound a filtered factor portfolio for one return period."""
 
@@ -338,7 +334,7 @@ def factor_positions(
     equal_weight: bool = False,
     quantiles: Sequence[int] | None = None,
     groups: Sequence[str] | None = None,
-    weights: "pd.Series | None" = None,
+    weights: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Simulate gross-normalized asset positions for a filtered factor portfolio."""
 
@@ -421,7 +417,7 @@ def build_factor_portfolio_inputs(
     quantiles: Sequence[int] | None = None,
     groups: Sequence[str] | None = None,
     benchmark_period: object = "1D",
-    weights: "pd.Series | None" = None,
+    weights: pd.Series | None = None,
 ) -> FactorPortfolioInputs:
     """Build typed daily returns, positions, and an optional benchmark series."""
 
