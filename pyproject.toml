@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77.0", "wheel"]
+requires = ["setuptools>=77.0", "packaging>=24.2", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -68,7 +68,7 @@ dev = [
   "statsmodels>=0.14", "matplotlib>=3.3", "seaborn>=0.11", "ipython>=7", "PyPDF2>=3",
   "bokeh>=3", "plotly>=5", "playwright>=1.40", "openpyxl>=3",
   "pre-commit>=3", "bandit[toml]>=1.7",
-  "setuptools>=68.0", "wheel", "build>=1.2",
+  "setuptools>=77.0", "packaging>=24.2", "wheel", "build>=1.2",
 ]
 
 # Exact normalized union of functional extras above; excludes dev.
@@ -91,6 +91,7 @@ fincore = ["py.typed", "report/assets/*.js"]
 
 [tool.setuptools.packages.find]
 include = ["fincore*"]
+namespaces = false
 
 [tool.pytest.ini_options]
 python_files = ["test_*.py"]
@@ -111,7 +112,7 @@ markers = [
     "p2: marks tests as medium priority (secondary features, admin functions)",
     "p3: marks tests as low priority (rarely used, cosmetic)",
 ]
-norecursedirs = [".git", ".tox", "dist", "build", "*.egg", "__pycache__"]
+norecursedirs = [".git", ".tox", ".hypothesis", ".pytest_tmp", "dist", "build", "*.egg", "__pycache__"]
 filterwarnings = [
     "error::RuntimeWarning",
     # Edge case tests: empty/NaN data triggers numpy warnings (expected).

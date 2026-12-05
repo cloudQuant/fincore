@@ -53,6 +53,8 @@ _BUILD_SOURCE_IGNORES = (
     ".mypy_cache",
     ".ruff_cache",
     ".hypothesis",
+    ".codegraph",
+    ".coverage*",
 )
 
 
@@ -75,7 +77,12 @@ def _staged_build_source(out_dir: Path) -> Path:
     """
 
     source = out_dir.parent / f"{out_dir.name}-source"
-    shutil.copytree(REPO_ROOT, source, ignore=shutil.ignore_patterns(*_BUILD_SOURCE_IGNORES))
+    shutil.copytree(
+        REPO_ROOT,
+        source,
+        ignore=shutil.ignore_patterns(*_BUILD_SOURCE_IGNORES),
+        ignore_dangling_symlinks=True,
+    )
     return source
 
 
@@ -84,6 +91,7 @@ def _build_wheel(out_dir: Path) -> Path:
 
     source = _staged_build_source(out_dir)
     attempts: list[list[str]] = [
+        [sys.executable, "-m", "build", "--wheel", "--no-isolation", "--outdir", str(out_dir), str(source)],
         [sys.executable, "-m", "build", "--wheel", "--outdir", str(out_dir), str(source)],
         [
             sys.executable,
@@ -106,8 +114,10 @@ def _build_wheel(out_dir: Path) -> Path:
             break
         if "No module named build" in proc.stderr:
             continue  # `build` package not installed; try the pip fallback
-        if "Cannot import 'setuptools.build_meta'" in proc.stderr:
-            continue  # build backend absent without isolation; tooling unavailable
+        if "Cannot import 'setuptools.build_meta'" in proc.stderr or "BackendUnavailable" in proc.stderr:
+            continue  # build backend absent without isolation; try isolated or fallback
+        if "--no-isolation" in cmd:
+            continue
         raise AssertionError(f"wheel build failed: {' '.join(cmd)}\n{proc.stdout}\n{proc.stderr}")
     else:
         pytest.skip("cannot build a wheel: `build` and `pip wheel` are both unavailable")
@@ -120,13 +130,24 @@ def _build_sdist(out_dir: Path) -> Path:
     """Build the source distribution from the same source-only staging rule."""
 
     source = _staged_build_source(out_dir)
-    proc = subprocess.run(
+    attempts: list[list[str]] = [
+        [sys.executable, "-m", "build", "--sdist", "--no-isolation", "--outdir", str(out_dir), str(source)],
         [sys.executable, "-m", "build", "--sdist", "--outdir", str(out_dir), str(source)],
-        capture_output=True,
-        text=True,
-        timeout=600,
-        cwd=source,
-    )
+    ]
+    proc: subprocess.CompletedProcess[str] | None = None
+    for cmd in attempts:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            cwd=source,
+        )
+        if proc.returncode == 0:
+            break
+        if "--no-isolation" in cmd:
+            continue
+    assert proc is not None
     if proc.returncode != 0:
         raise AssertionError(f"sdist build failed:\n{proc.stdout}\n{proc.stderr}")
     sdists = sorted(out_dir.glob("fincore-*.tar.gz"))

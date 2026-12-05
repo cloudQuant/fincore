@@ -26,16 +26,20 @@ def _wheel_script() -> dict[str, object]:
 
 
 def test_core_namespace_import_does_not_load_optional_dependencies() -> None:
+    import sysconfig
+
     optional_roots = _wheel_script()["OPTIONAL_ROOTS"]
+    paths = sysconfig.get_paths()
+    site_dirs = list(dict.fromkeys([paths["purelib"], paths["platlib"]]))
     probe = textwrap.dedent(
         """
         import json
         import sys
-        import sysconfig
         from pathlib import Path
 
         root = Path(sys.argv[1]).resolve()
-        sys.path[:0] = [str(root), sysconfig.get_paths()["purelib"]]
+        site_dirs = [str(Path(item).resolve()) for item in json.loads(sys.argv[3])]
+        sys.path[:0] = [str(root), *site_dirs]
         import fincore
 
         namespace = {}
@@ -56,6 +60,7 @@ def test_core_namespace_import_does_not_load_optional_dependencies() -> None:
             probe,
             str(REPO_ROOT),
             json.dumps(optional_roots),
+            json.dumps(site_dirs),
         ],
         cwd=REPO_ROOT,
         capture_output=True,

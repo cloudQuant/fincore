@@ -28,6 +28,8 @@ _BUILD_SOURCE_IGNORES = (
     ".mypy_cache",
     ".ruff_cache",
     ".hypothesis",
+    ".codegraph",
+    ".coverage*",
 )
 
 
@@ -35,20 +37,37 @@ def _staged_build_source(out_dir: Path) -> Path:
     """Build release artifacts from source, never a developer's build/lib."""
 
     source = out_dir.parent / f"{out_dir.name}-source"
-    shutil.copytree(REPO_ROOT, source, ignore=shutil.ignore_patterns(*_BUILD_SOURCE_IGNORES))
+    shutil.copytree(
+        REPO_ROOT,
+        source,
+        ignore=shutil.ignore_patterns(*_BUILD_SOURCE_IGNORES),
+        ignore_dangling_symlinks=True,
+    )
     return source
 
 
 def _build_dist(out_dir: Path) -> Path:
     source = _staged_build_source(out_dir)
-    proc = subprocess.run(
+    attempts = [
+        [sys.executable, "-m", "build", "--no-isolation", "--outdir", str(out_dir), str(source)],
         [sys.executable, "-m", "build", "--outdir", str(out_dir), str(source)],
-        cwd=source,
-        capture_output=True,
-        text=True,
-        timeout=600,
+    ]
+    proc: subprocess.CompletedProcess[str] | None = None
+    for cmd in attempts:
+        proc = subprocess.run(
+            cmd,
+            cwd=source,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        if proc.returncode == 0:
+            break
+        if "--no-isolation" in cmd:
+            continue
+    assert proc is not None and proc.returncode == 0, (
+        f"build failed:\n{proc.stdout if proc else ''}\n{proc.stderr if proc else ''}"
     )
-    assert proc.returncode == 0, f"build failed:\n{proc.stdout}\n{proc.stderr}"
     assert list(out_dir.glob("fincore-*.whl"))
     assert list(out_dir.glob("fincore-*.tar.gz"))
     return out_dir

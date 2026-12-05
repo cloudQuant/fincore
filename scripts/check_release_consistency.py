@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tomllib
 import zipfile
@@ -231,14 +232,16 @@ def _failures(dist_dir: Path | None) -> list[str]:
     # ------------------------------------------------------------------
     # 1. Runtime __version__ (checkout import in a fresh subprocess).
     # ------------------------------------------------------------------
+    site_paths = sysconfig.get_paths()
+    parent_site = list(dict.fromkeys([site_paths["purelib"], site_paths["platlib"]]))
     probe = (
-        "import sys, sysconfig; from pathlib import Path; "
+        "import sys; from pathlib import Path; "
         "root = Path(sys.argv[1]).resolve(); "
-        "sys.path[:0] = [str(root), sysconfig.get_paths()['purelib']]; "
+        "sys.path[:0] = [str(root), *sys.argv[2:]]; "
         "import fincore; print(fincore.__version__); print(Path(fincore.__file__).resolve())"
     )
     proc = subprocess.run(
-        [sys.executable, "-S", "-E", "-c", probe, str(REPO_ROOT)],
+        [sys.executable, "-S", "-E", "-c", probe, str(REPO_ROOT), *parent_site],
         cwd=REPO_ROOT,
         env=_scrubbed_env(),
         capture_output=True,

@@ -99,3 +99,19 @@ def test_source_tree_has_no_legacy_modules_or_root_aliases() -> None:
     assert Path(str(payload["module_file"])).is_relative_to(source_root)
     assert payload["legacy_specs"] == []
     assert payload["root_legacy_exports"] == []
+
+
+def test_pyproject_disables_implicit_namespace_packages_and_declares_setuptools_packaging_floor() -> None:
+    import tomllib
+
+    source_root = Path(os.environ.get("FINCORE_0042R2_SOURCE_ROOT", Path(__file__).parents[2])).resolve()
+    with (source_root / "pyproject.toml").open("rb") as fh:
+        config = tomllib.load(fh)
+
+    find_cfg = config["tool"]["setuptools"]["packages"]["find"]
+    assert find_cfg.get("namespaces") is False
+    build_requires = set(config["build-system"]["requires"])
+    assert "packaging>=24.2" in build_requires
+    dev_requires = set(config["project"]["optional-dependencies"]["dev"])
+    assert "packaging>=24.2" in dev_requires
+    assert "setuptools>=77.0" in dev_requires
