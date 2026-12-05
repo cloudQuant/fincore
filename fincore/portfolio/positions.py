@@ -85,7 +85,7 @@ def get_top_long_short_abs(
     df_top_abs : pd.DataFrame
         Top absolute positions.
     """
-    positions = positions.drop("cash", axis="columns")
+    positions = positions.drop("cash", axis="columns", errors="ignore")
     df_max = positions.max()
     df_min = positions.min()
     df_abs_max = positions.abs().max()
@@ -110,7 +110,7 @@ def get_max_median_position_concentration(positions: pd.DataFrame) -> pd.DataFra
         position concentrations. Rows are time periods.
     """
     expos = get_percent_alloc(positions)
-    expos = expos.drop("cash", axis=1)
+    expos = expos.drop("cash", axis=1, errors="ignore")
 
     longs = expos.where(expos > 0)
     shorts = expos.where(expos < 0)
@@ -144,18 +144,22 @@ def extract_pos(positions: pd.DataFrame, cash: pd.Series) -> pd.DataFrame:
     pd.DataFrame
         Daily net position values.
     """
+    orig_index_name = positions.index.name
     positions = positions.copy()
     positions["values"] = positions.amount * positions.last_sale_price
 
-    cash.name = "cash"
+    cash_series = cash.rename("cash")
+    reset_pos = positions.reset_index()
+    index_col = reset_pos.columns[0]
 
-    values = positions.reset_index().pivot_table(
-        index="index",
+    values = reset_pos.pivot_table(
+        index=index_col,
         columns="sid",
         values="values",
     )
 
-    values = values.join(cash).fillna(0)
+    values = values.join(cash_series).fillna(0)
+    values.index.name = orig_index_name
 
     # NOTE: Set the name of DataFrame.columns to sid, to match the behavior
     # of DataFrame.join in earlier versions of pandas.
@@ -500,7 +504,7 @@ def gross_lev(positions: pd.DataFrame) -> pd.Series:
     pd.Series
         Gross leverage.
     """
-    exposure = positions.drop("cash", axis=1).abs().sum(axis=1)
+    exposure = positions.drop("cash", axis=1, errors="ignore").abs().sum(axis=1)
     total = positions.sum(axis=1)
     result = exposure / total
     return result.replace([np.inf, -np.inf], np.nan)

@@ -8,6 +8,7 @@ pandas releases.
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 import warnings
 from typing import TYPE_CHECKING, Any, cast
@@ -46,7 +47,7 @@ def infer_trading_calendar(factor_idx: Iterable[object], prices_idx: Iterable[ob
     holidays: list[object] = []
     weekday_names = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
     for weekday, weekday_name in enumerate(weekday_names):
-        used = full_idx[full_idx.dayofweek == weekday].normalize().unique()
+        used = full_idx[full_idx.day_of_week == weekday].normalize().unique()
         if len(used) == 0:
             continue
         traded_weekdays.append(weekday_name)
@@ -95,9 +96,28 @@ def _vectorized_business_day_add(
             result[non_bus] = np.busday_offset(
                 dates[non_bus], whole_days + 1, roll="backward", weekmask=weekmask, holidays=holidays
             )
-    shifted = pd.DatetimeIndex(result, name=index.name) + times
+    shifted = pd.DatetimeIndex(result, name=index.name).as_unit(index.unit) + times
     shifted.name = index.name
     return shifted
+
+
+def _is_fixed_offset_timezone(tz: Any) -> bool:
+    if tz is None or isinstance(tz, dt.timezone):
+        return True
+    dst_fn = getattr(tz, "dst", None)
+    utcoffset_fn = getattr(tz, "utcoffset", None)
+    if callable(dst_fn) and callable(utcoffset_fn):
+        try:
+            winter = dt.datetime(2024, 1, 1)
+            summer = dt.datetime(2024, 7, 1)
+            return (
+                dst_fn(winter) in (None, dt.timedelta(0))
+                and dst_fn(summer) in (None, dt.timedelta(0))
+                and utcoffset_fn(winter) == utcoffset_fn(summer)
+            )
+        except (TypeError, ValueError):
+            return False
+    return str(tz).upper() == "UTC"
 
 
 def add_custom_calendar_timedelta(
@@ -109,12 +129,12 @@ def add_custom_calendar_timedelta(
     delta = pd.Timedelta(cast("Any", timedelta))
     whole_days = delta.components.days
     remainder = delta - pd.Timedelta(days=whole_days)
-    if (
-        isinstance(input, pd.DatetimeIndex)
-        and input.tz is None
-        and isinstance(offset, (BusinessDay, CustomBusinessDay))
-    ):
-        return _vectorized_business_day_add(input, offset, whole_days) + remainder
+    if isinstance(input, pd.DatetimeIndex) and isinstance(offset, (BusinessDay, CustomBusinessDay)):
+        if input.tz is None:
+            return _vectorized_business_day_add(input, offset, whole_days) + remainder
+        if _is_fixed_offset_timezone(input.tz):
+            naive_shifted = _vectorized_business_day_add(input.tz_localize(None), offset, whole_days)
+            return naive_shifted.tz_localize(input.tz).as_unit(input.unit) + remainder
     return input + offset * whole_days + remainder
 
 

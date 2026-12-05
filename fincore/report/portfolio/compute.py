@@ -59,6 +59,11 @@ def _validated_returns(value: pd.Series, *, parameter: str) -> pd.Series:
     return copied
 
 
+def _ensure_compatible_tz(index: pd.DatetimeIndex, *, reference: pd.DatetimeIndex, parameter: str) -> None:
+    if (index.tz is None) != (reference.tz is None):
+        raise _input_error("timezone awareness must match returns index", parameter)
+
+
 def _validated_positions(value: pd.DataFrame, *, returns: pd.Series) -> pd.DataFrame:
     if not isinstance(value, pd.DataFrame):
         raise _input_error("must be a pandas DataFrame", "positions")
@@ -69,6 +74,11 @@ def _validated_positions(value: pd.DataFrame, *, returns: pd.Series) -> pd.DataF
     copied = value.astype(float).copy(deep=True)
     if not bool(np.isfinite(copied.to_numpy()).all()):
         raise _input_error("must contain only finite values", "positions")
+    _ensure_compatible_tz(
+        cast("pd.DatetimeIndex", copied.index),
+        reference=cast("pd.DatetimeIndex", returns.index),
+        parameter="positions",
+    )
     if not copied.index.equals(returns.index):
         copied = copied.reindex(returns.index)
         if copied.isna().any().any():
@@ -233,11 +243,24 @@ def build_portfolio_report(
     if not isinstance(rolling_window, int) or isinstance(rolling_window, bool) or rolling_window < 1:
         raise _input_error("must be a positive integer", "rolling_window")
     validated_returns = _validated_returns(returns, parameter="returns")
+    ret_index = cast("pd.DatetimeIndex", validated_returns.index)
     validated_benchmark = (
         _validated_returns(benchmark_returns, parameter="benchmark_returns") if benchmark_returns is not None else None
     )
+    if validated_benchmark is not None:
+        _ensure_compatible_tz(
+            cast("pd.DatetimeIndex", validated_benchmark.index),
+            reference=ret_index,
+            parameter="benchmark_returns",
+        )
     validated_positions = _validated_positions(positions, returns=validated_returns) if positions is not None else None
     validated_transactions = _validated_transactions(transactions) if transactions is not None else None
+    if validated_transactions is not None:
+        _ensure_compatible_tz(
+            cast("pd.DatetimeIndex", validated_transactions.index),
+            reference=ret_index,
+            parameter="transactions",
+        )
 
     cumulative = cast("pd.Series", cum_returns(validated_returns, starting_value=1.0))
     drawdown_basis = cast("pd.Series", cum_returns(validated_returns, starting_value=0.0))

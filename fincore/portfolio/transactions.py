@@ -83,9 +83,9 @@ def daily_txns_with_bar_data(
         Price and volume columns for close price and daily volume for
         the corresponding ticker, respectively.
     """
-    transactions.index.name = "date"
+    txns = transactions.rename_axis("date")
     txn_daily = pd.DataFrame(
-        transactions.assign(amount=abs(transactions.amount)).groupby(["symbol", pd.Grouper(freq="D")]).sum()["amount"]
+        txns.assign(amount=abs(txns.amount)).groupby(["symbol", pd.Grouper(freq="D")]).sum()["amount"]
     )
     txn_daily["price"] = market_data["price"].unstack()
     txn_daily["volume"] = market_data["volume"].unstack()
@@ -486,7 +486,7 @@ def get_turnover(
     if denominator == "AGB":
         # Actual gross book is the same thing as the algo's GMV
         # We want our denom to be avg(AGB previous, AGB current)
-        agb = positions.drop("cash", axis=1).abs().sum(axis=1)
+        agb = positions.drop("cash", axis=1, errors="ignore").abs().sum(axis=1)
         denom = agb.rolling(2).mean()
 
         # Since the first value of pd.rolling returns NaN, we
