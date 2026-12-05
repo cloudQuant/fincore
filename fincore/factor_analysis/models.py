@@ -1457,16 +1457,12 @@ class _FingerprintStreamContext:
             cached = self._integers.get(cast("int", value))
             if cached is not None:
                 return cached
-            encoded = _fingerprint_envelope(
-                "int", str(cast("int", value)).encode("ascii")
-            )
+            encoded = _fingerprint_envelope("int", str(cast("int", value)).encode("ascii"))
             self._cache("int", value, encoded)
             return encoded
         if value_type is pd.Timestamp:
             timezone = _fingerprint_bytes(_pandas_timezone_payload(value.tz))
-            return self.timestamp_bytes(
-                int(value.asm8.astype("int64")), value.unit.encode("ascii"), timezone
-            )
+            return self.timestamp_bytes(int(value.asm8.astype("int64")), value.unit.encode("ascii"), timezone)
         if value_type in {type(None), bool, bytes}:
             key = (value_type, value)
             cached = self._other_scalars.get(key)
@@ -1513,8 +1509,7 @@ class _FingerprintStreamContext:
         )
         if (
             entry_count >= _FINGERPRINT_LEAF_CACHE_ENTRIES
-            or self._cache_bytes + len(encoded) + len(framed)
-            > _FINGERPRINT_LEAF_CACHE_BYTES
+            or self._cache_bytes + len(encoded) + len(framed) > _FINGERPRINT_LEAF_CACHE_BYTES
         ):
             return None
         self._framed_parts[encoded] = framed
@@ -1565,11 +1560,7 @@ _STREAM_SCALAR_TYPES = {
 
 
 def _stream_envelope_length(tag: str, part_lengths: Sequence[int]) -> int:
-    return (
-        4
-        + len(tag.encode("utf-8"))
-        + sum(8 + part_length for part_length in part_lengths)
-    )
+    return 4 + len(tag.encode("utf-8")) + sum(8 + part_length for part_length in part_lengths)
 
 
 def _stream_envelope_start(writer: Any, tag: str) -> None:
@@ -1592,6 +1583,16 @@ def _stream_dtype_is_plain(dtype: object) -> bool:
     )
 
 
+def _stream_python_string_backing_array(
+    values: object, dtype: object
+) -> tuple[np.ndarray[Any, Any], np.dtype[Any]] | None:
+    if type(dtype) is pd.StringDtype and dtype.storage == "python":
+        backing = getattr(values, "_ndarray", None)
+        if type(backing) is np.ndarray and backing.dtype == np.dtype(object):
+            return backing, backing.dtype
+    return None
+
+
 def _stream_series_values(value: pd.Series) -> tuple[Any, Any]:
     dtype = value.dtype
     if type(dtype) is pd.DatetimeTZDtype:
@@ -1599,6 +1600,9 @@ def _stream_series_values(value: pd.Series) -> tuple[Any, Any]:
         if type(values) is not pd.arrays.DatetimeArray:
             raise _FingerprintNotStreamable
         return values, dtype
+    string_backing = _stream_python_string_backing_array(value._values, dtype)
+    if string_backing is not None:
+        return string_backing
     if not _stream_dtype_is_plain(dtype):
         raise _FingerprintNotStreamable
     values = value._values
@@ -1678,11 +1682,7 @@ def _stream_datetime_plan(
     decimal_width_sum -= nat_count * 20
     regular_count = count - nat_count
     values_length = (
-        9
-        + 8 * count
-        + 14 * nat_count
-        + (37 + len(unit) + len(timezone)) * regular_count
-        + decimal_width_sum
+        9 + 8 * count + 14 * nat_count + (37 + len(unit) + len(timezone)) * regular_count + decimal_width_sum
     )
     plan = (raw_values, unit, timezone, values_length, rows_per_chunk)
     context.remember_datetime_plan(values, plan)
@@ -1726,9 +1726,7 @@ def _stream_write_scalar_part_batch(
     writer: Any,
     context: _FingerprintStreamContext,
 ) -> None:
-    _stream_write_encoded_part_batch(
-        (context.scalar_bytes(value) for value in values), writer, context
-    )
+    _stream_write_encoded_part_batch((context.scalar_bytes(value) for value in values), writer, context)
 
 
 def _stream_object_scalar_runs(
@@ -1792,10 +1790,7 @@ def _stream_object_string_array_batch_worthwhile(
         if value != following:
             transitions += 1
 
-    if (
-        transitions / sample_count
-        < _FINGERPRINT_OBJECT_STRING_SAMPLE_MIN_TRANSITION_RATIO
-    ):
+    if transitions / sample_count < _FINGERPRINT_OBJECT_STRING_SAMPLE_MIN_TRANSITION_RATIO:
         return False
     return True
 
@@ -1803,11 +1798,7 @@ def _stream_object_string_array_batch_worthwhile(
 def _stream_object_string_chunk_supported(values: np.ndarray[Any, Any]) -> bool:
     """Check a bounded chunk before factorization can hash any cell."""
 
-    return all(
-        type(value) is str
-        and len(value) <= _FINGERPRINT_OBJECT_STRING_MAX_CHARS
-        for value in values
-    )
+    return all(type(value) is str and len(value) <= _FINGERPRINT_OBJECT_STRING_MAX_CHARS for value in values)
 
 
 def _stream_factorize_object_string_chunk(
@@ -1822,9 +1813,7 @@ def _stream_factorize_object_string_chunk(
     return codes, uniques, counts
 
 
-def _stream_object_string_array_length(
-    values: np.ndarray[Any, Any], context: _FingerprintStreamContext
-) -> int:
+def _stream_object_string_array_length(values: np.ndarray[Any, Any], context: _FingerprintStreamContext) -> int:
     """Count v1 tuple frames while retaining only one bounded code chunk."""
 
     length = 9
@@ -1981,12 +1970,7 @@ def _stream_write_part_values(
 
     for value in values:
         value_type = type(value)
-        if (
-            value_type in _STREAM_SCALAR_TYPES
-            or value_type in {str, int}
-            or value is pd.NA
-            or value is pd.NaT
-        ):
+        if value_type in _STREAM_SCALAR_TYPES or value_type in {str, int} or value is pd.NA or value is pd.NaT:
             encoded = context.scalar_bytes(value)
             framed = context.framed_part(encoded)
             if framed is None or len(framed) > _FINGERPRINT_LEAF_BATCH_BYTES:
@@ -2007,15 +1991,11 @@ def _stream_write_part_values(
     flush()
 
 
-def _stream_write_integer_tuple(
-    values: np.ndarray[Any, Any], writer: Any
-) -> None:
+def _stream_write_integer_tuple(values: np.ndarray[Any, Any], writer: Any) -> None:
     writer.write((5).to_bytes(4, "big"))
     writer.write(b"tuple")
     for start in range(0, len(values), _FINGERPRINT_INTEGER_BATCH_ROWS):
-        chunk = np.asarray(
-            values[start : start + _FINGERPRINT_INTEGER_BATCH_ROWS]
-        )
+        chunk = np.asarray(values[start : start + _FINGERPRINT_INTEGER_BATCH_ROWS])
         widths = _stream_integer_decimal_widths_chunk(chunk)
         decimal_bytes = np.char.mod("%d", chunk).astype("S20", copy=False)
         decimal_matrix = decimal_bytes.view(np.uint8).reshape(len(chunk), 20)
@@ -2034,9 +2014,7 @@ def _stream_write_integer_tuple(
         frame_bytes[starts + 22] = widths
         for digit in range(20):
             active = widths > digit
-            frame_bytes[starts[active] + 23 + digit] = decimal_matrix[
-                active, digit
-            ]
+            frame_bytes[starts[active] + 23 + digit] = decimal_matrix[active, digit]
         writer.write(frame)
 
 
@@ -2118,10 +2096,7 @@ def _stream_write_datetime_tuple(
         # rows; unique-heavy chunks stay on the vectorized formatter.
         if len(chunk) >= _FINGERPRINT_DATETIME_RUN_MIN_ROWS:
             transitions = int(np.count_nonzero(chunk[1:] != chunk[:-1]))
-            if (
-                transitions + 1
-                <= len(chunk) // _FINGERPRINT_DATETIME_RUN_MAX_TRANSITIONS_DIVISOR
-            ):
+            if transitions + 1 <= len(chunk) // _FINGERPRINT_DATETIME_RUN_MAX_TRANSITIONS_DIVISOR:
                 _stream_write_datetime_run_chunk(chunk, unit, timezone, writer)
                 continue
         widths = _stream_integer_decimal_widths_chunk(chunk)
@@ -2180,9 +2155,7 @@ def _stream_write_datetime_tuple(
         writer.write(frame)
 
 
-def _stream_tuple_array_length(
-    values: Any, dtype: Any, context: _FingerprintStreamContext
-) -> int:
+def _stream_tuple_array_length(values: Any, dtype: Any, context: _FingerprintStreamContext) -> int:
     count = len(values)
     if dtype.kind == "f":
         return 9 + _FINGERPRINT_FLOAT_FRAME_BYTES * count
@@ -2194,9 +2167,7 @@ def _stream_tuple_array_length(
         return 9 + 25 * count
     if dtype.kind == "O" and type(values) is np.ndarray:
         if _stream_object_string_array_batch_worthwhile(values):
-            return _stream_object_string_array_length(
-                values, context
-            )
+            return _stream_object_string_array_length(values, context)
         # Exact ndarray object cells cannot override indexing. Keep the same
         # standard-scalar allowlist as emission, but avoid generic recursive
         # dispatch for every cell. Adjacent equal strings/integers share one
@@ -2233,19 +2204,13 @@ def _stream_write_float_tuple(values: np.ndarray[Any, Any], writer: Any) -> None
         writer.write(memoryview(frames).cast("B"))
 
 
-def _stream_tuple_array(
-    values: Any, dtype: Any, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_tuple_array(values: Any, dtype: Any, writer: Any, context: _FingerprintStreamContext) -> None:
     if dtype.kind == "f":
         _stream_write_float_tuple(cast("np.ndarray[Any, Any]", values), writer)
         return
     if type(dtype) is pd.DatetimeTZDtype:
-        raw_values, unit, timezone, _, rows_per_chunk = _stream_datetime_plan(
-            values, dtype, context
-        )
-        _stream_write_datetime_tuple(
-            raw_values, unit, timezone, rows_per_chunk, writer
-        )
+        raw_values, unit, timezone, _, rows_per_chunk = _stream_datetime_plan(values, dtype, context)
+        _stream_write_datetime_tuple(raw_values, unit, timezone, rows_per_chunk, writer)
         return
     if dtype.kind in "iu" and type(values) is np.ndarray:
         _stream_write_integer_tuple(values, writer)
@@ -2267,9 +2232,7 @@ def _stream_tuple_array(
     )
 
 
-def _stream_index_length_uncached(
-    index: pd.Index, context: _FingerprintStreamContext
-) -> int:
+def _stream_index_length_uncached(index: pd.Index, context: _FingerprintStreamContext) -> int:
     index_type = type(index)
     if index_type is pd.MultiIndex:
         names = tuple(index.names)
@@ -2280,9 +2243,7 @@ def _stream_index_length_uncached(
         codes = tuple(index.codes)
         code_lengths = tuple(_stream_int_tuple_length(code, context) for code in codes)
         codes_length = 9 + sum(code_length + 8 for code_length in code_lengths)
-        length = _stream_envelope_length(
-            "multiindex", (names_length, levels_length, codes_length)
-        )
+        length = _stream_envelope_length("multiindex", (names_length, levels_length, codes_length))
         context.remember_index_plan(
             index,
             (
@@ -2397,15 +2358,19 @@ def _stream_index_length_uncached(
     if index_type is not pd.Index:
         raise _FingerprintNotStreamable
     dtype = index.dtype
-    if not _stream_dtype_is_plain(dtype) or dtype.kind not in "biufcMmOSU":
-        raise _FingerprintNotStreamable
-    values = index._values
+    string_backing = _stream_python_string_backing_array(index._values, dtype)
+    if string_backing is not None:
+        values: Any = string_backing[0]
+        array_dtype: np.dtype[Any] = string_backing[1]
+    else:
+        if not _stream_dtype_is_plain(dtype) or dtype.kind not in "biufcMmOSU":
+            raise _FingerprintNotStreamable
+        values = index._values
+        array_dtype = cast("np.dtype[Any]", dtype)
     name = index.name
     name_length = _stream_length(name, context)
     dtype_bytes = _fingerprint_dtype(dtype)
-    value_length = _stream_tuple_array_length(
-        values, cast("np.dtype[Any]", dtype), context
-    )
+    value_length = _stream_tuple_array_length(values, array_dtype, context)
     length = _stream_envelope_length(
         "index",
         (
@@ -2416,7 +2381,7 @@ def _stream_index_length_uncached(
     )
     context.remember_index_plan(
         index,
-        ("index", name, name_length, dtype_bytes, values, dtype, value_length),
+        ("index", name, name_length, dtype_bytes, values, array_dtype, value_length),
     )
     return length
 
@@ -2445,9 +2410,7 @@ def _stream_int_tuple_length(values: Any, context: _FingerprintStreamContext) ->
     return length
 
 
-def _stream_index_bytes_tuple_length(
-    levels: Sequence[pd.Index], context: _FingerprintStreamContext
-) -> int:
+def _stream_index_bytes_tuple_length(levels: Sequence[pd.Index], context: _FingerprintStreamContext) -> int:
     length = 9
     for level in levels:
         index_length = _stream_index_length(level, context)
@@ -2455,9 +2418,7 @@ def _stream_index_bytes_tuple_length(
     return length
 
 
-def _stream_codes_tuple_length(
-    codes: Sequence[Any], context: _FingerprintStreamContext
-) -> int:
+def _stream_codes_tuple_length(codes: Sequence[Any], context: _FingerprintStreamContext) -> int:
     length = 9
     for code_array in codes:
         code_length = _stream_int_tuple_length(code_array, context)
@@ -2470,9 +2431,7 @@ def _stream_values_length(value: pd.Series, context: _FingerprintStreamContext) 
     return _stream_tuple_array_length(values, dtype, context)
 
 
-def _stream_pandas_length(
-    value: pd.Series | pd.DataFrame, context: _FingerprintStreamContext
-) -> int:
+def _stream_pandas_length(value: pd.Series | pd.DataFrame, context: _FingerprintStreamContext) -> int:
     if type(value) is pd.Series:
         values, dtype = _stream_series_values(value)
         name_length = _stream_length(value.name, context)
@@ -2520,13 +2479,9 @@ def _stream_pandas_length(
         values, dtype = _stream_series_values(column)
         dtype_bytes = _fingerprint_dtype(column.dtype)
         values_length = _stream_tuple_array_length(values, dtype, context)
-        column_length = _stream_envelope_length(
-            "dataframe-column", (len(dtype_bytes), values_length)
-        )
+        column_length = _stream_envelope_length("dataframe-column", (len(dtype_bytes), values_length))
         tuple_columns_length += 8 + 17 + column_length
-        column_plan.append(
-            (column, values, dtype, dtype_bytes, values_length, column_length)
-        )
+        column_plan.append((column, values, dtype, dtype_bytes, values_length, column_length))
     length = _stream_envelope_length(
         "dataframe",
         (
@@ -2552,9 +2507,7 @@ def _stream_pandas_length(
     return length
 
 
-def _stream_mapping_items(
-    value: object, context: _FingerprintStreamContext
-) -> list[tuple[object, object]]:
+def _stream_mapping_items(value: object, context: _FingerprintStreamContext) -> list[tuple[object, object]]:
     if type(value) is dict:
         mapping = cast("dict[object, object]", value)
     elif type(value) is MappingProxyType:
@@ -2570,9 +2523,7 @@ def _stream_mapping_items(
     else:
         raise _FingerprintNotStreamable
     items = list(mapping.items())
-    if type(value) is not globals().get("_FrozenMapping") and any(
-        type(key) not in (str, int) for key, _ in items
-    ):
+    if type(value) is not globals().get("_FrozenMapping") and any(type(key) not in (str, int) for key, _ in items):
         raise _FingerprintNotStreamable
     encoded_keys = [(context.scalar_bytes(key), key, item) for key, item in items]
     # The legacy encoder sorts complete mapping-entry envelopes. Every entry
@@ -2581,10 +2532,7 @@ def _stream_mapping_items(
     # the complete entries. Equal encodings are rejected because legacy then
     # compares the encoded values too.
     encoded_keys.sort(key=lambda row: (len(row[0]), row[0]))
-    if any(
-        encoded_keys[i - 1][0] == encoded_keys[i][0]
-        for i in range(1, len(encoded_keys))
-    ):
+    if any(encoded_keys[i - 1][0] == encoded_keys[i][0] for i in range(1, len(encoded_keys))):
         raise _FingerprintNotStreamable
     return [(key, item) for _, key, item in encoded_keys]
 
@@ -2594,15 +2542,11 @@ def _stream_mapping_length(value: object, context: _FingerprintStreamContext) ->
     for key, item in _stream_mapping_items(value, context):
         key_length = context.scalar_bytes(key)
         item_length = _stream_length(item, context)
-        entries.append(
-            _stream_envelope_length("mapping-entry", (len(key_length), item_length))
-        )
+        entries.append(_stream_envelope_length("mapping-entry", (len(key_length), item_length)))
     return _stream_envelope_length("mapping", entries)
 
 
-def _stream_tuple_length(
-    value: tuple[object, ...] | list[object], context: _FingerprintStreamContext
-) -> int:
+def _stream_tuple_length(value: tuple[object, ...] | list[object], context: _FingerprintStreamContext) -> int:
     tag = "tuple" if type(value) is tuple else "list"
     length = 4 + len(tag.encode("utf-8"))
     for item in value:
@@ -2663,9 +2607,7 @@ def _stream_length(value: object, context: _FingerprintStreamContext) -> int:
         return len(_fingerprint_bytes(value))
     elif type(value) in {tuple, list}:
         length = _stream_tuple_length(value, context)
-    elif type(value) in {dict, MappingProxyType} or type(value) is globals().get(
-        "_FrozenMapping"
-    ):
+    elif type(value) in {dict, MappingProxyType} or type(value) is globals().get("_FrozenMapping"):
         length = _stream_mapping_length(value, context)
     elif is_dataclass(value) and not isinstance(value, type):
         if type(value).__dict__.get("__dataclass_fields__") is None:
@@ -2677,9 +2619,7 @@ def _stream_length(value: object, context: _FingerprintStreamContext) -> int:
     return length
 
 
-def _stream_emit_envelope(
-    writer: Any, tag: str, parts: Sequence[tuple[int, Any]]
-) -> None:
+def _stream_emit_envelope(writer: Any, tag: str, parts: Sequence[tuple[int, Any]]) -> None:
     _stream_envelope_start(writer, tag)
     for length, emit_part in parts:
         _stream_part_start(writer, length)
@@ -2692,15 +2632,8 @@ def _stream_emit_tuple_array(
     _stream_tuple_array(values, dtype, writer, context)
 
 
-def _stream_emit_part_value(
-    value: object, writer: Any, context: _FingerprintStreamContext
-) -> None:
-    if (
-        type(value) in _STREAM_SCALAR_TYPES
-        or type(value) in {str, int}
-        or value is pd.NA
-        or value is pd.NaT
-    ):
+def _stream_emit_part_value(value: object, writer: Any, context: _FingerprintStreamContext) -> None:
+    if type(value) in _STREAM_SCALAR_TYPES or type(value) in {str, int} or value is pd.NA or value is pd.NaT:
         encoded = context.scalar_bytes(value)
         _stream_part_start(writer, len(encoded))
         writer.write(encoded)
@@ -2710,9 +2643,7 @@ def _stream_emit_part_value(
     _stream_emit(value, writer, context)
 
 
-def _stream_emit_index(
-    index: pd.Index, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit_index(index: pd.Index, writer: Any, context: _FingerprintStreamContext) -> None:
     index_type = type(index)
     if index_type is pd.MultiIndex:
         plan = context.index_plan(index)
@@ -2817,20 +2748,12 @@ def _stream_emit_index(
                     lambda: writer.write(unit),
                 )
             )
-            parts.append(
-                (len(encoded_timezone), lambda: writer.write(encoded_timezone))
-            )
-            parts.append(
-                (len(frequency_payload), lambda: writer.write(frequency_payload))
-            )
+            parts.append((len(encoded_timezone), lambda: writer.write(encoded_timezone)))
+            parts.append((len(frequency_payload), lambda: writer.write(frequency_payload)))
         else:
             parts.append((len(dtype_bytes), lambda: writer.write(dtype_bytes)))
-            parts.append(
-                (len(frequency_payload), lambda: writer.write(frequency_payload))
-            )
-        parts.append(
-            (int_length, lambda: _stream_emit_int_tuple(int_values, writer, context))
-        )
+            parts.append((len(frequency_payload), lambda: writer.write(frequency_payload)))
+        parts.append((int_length, lambda: _stream_emit_int_tuple(int_values, writer, context)))
         _stream_emit_envelope(writer, tag, parts)
         return
     if index_type is not pd.Index:
@@ -2849,9 +2772,7 @@ def _stream_emit_index(
     _stream_emit_tuple_array(values, dtype, writer, context)
 
 
-def _stream_emit_int_tuple(
-    values: Any, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit_int_tuple(values: Any, writer: Any, context: _FingerprintStreamContext) -> None:
     if type(values) is np.ndarray and values.dtype.kind in "iu":
         _stream_write_integer_tuple(values, writer)
         return
@@ -2860,9 +2781,7 @@ def _stream_emit_int_tuple(
     _stream_write_scalar_part_batch((int(item) for item in values), writer, context)
 
 
-def _stream_emit_mapping(
-    value: object, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit_mapping(value: object, writer: Any, context: _FingerprintStreamContext) -> None:
     items = _stream_mapping_items(value, context)
     entry_lengths = [
         _stream_envelope_length(
@@ -2893,9 +2812,7 @@ def _stream_emit_tuple(
     _stream_write_part_values(value, writer, context)
 
 
-def _stream_emit_dataclass(
-    value: object, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit_dataclass(value: object, writer: Any, context: _FingerprintStreamContext) -> None:
     parts: list[tuple[int, Any]] = [
         (
             len(type(value).__module__.encode("utf-8")),
@@ -2910,29 +2827,21 @@ def _stream_emit_dataclass(
         name_bytes = item.name.encode("utf-8")
         field_value = _stream_dataclass_field(value, item.name)
         field_length = _stream_length(field_value, context)
-        parts.append(
-            (len(name_bytes), lambda name_bytes=name_bytes: writer.write(name_bytes))
-        )
+        parts.append((len(name_bytes), lambda name_bytes=name_bytes: writer.write(name_bytes)))
         parts.append(
             (
                 field_length,
-                lambda field_value=field_value: _stream_emit(
-                    field_value, writer, context
-                ),
+                lambda field_value=field_value: _stream_emit(field_value, writer, context),
             )
         )
     _stream_emit_envelope(writer, "dataclass", parts)
 
 
-def _stream_emit_scalar_bytes(
-    value: object, encoded: bytes, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit_scalar_bytes(value: object, encoded: bytes, writer: Any, context: _FingerprintStreamContext) -> None:
     writer.write(encoded)
 
 
-def _stream_emit_pandas(
-    value: pd.Series | pd.DataFrame, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit_pandas(value: pd.Series | pd.DataFrame, writer: Any, context: _FingerprintStreamContext) -> None:
     plan = context.pandas_plan(value)
     if plan is None:
         _stream_pandas_length(value, context)
@@ -3004,9 +2913,7 @@ def _stream_emit_pandas(
         _stream_emit_tuple_array(values, dtype, writer, context)
 
 
-def _stream_emit(
-    value: object, writer: Any, context: _FingerprintStreamContext
-) -> None:
+def _stream_emit(value: object, writer: Any, context: _FingerprintStreamContext) -> None:
     if type(value) is pd.Series or type(value) is pd.DataFrame:
         _stream_emit_pandas(cast("pd.Series | pd.DataFrame", value), writer, context)
         return
@@ -3022,9 +2929,7 @@ def _stream_emit(
     if type(value) is list:
         _stream_emit_tuple(cast("list[object]", value), "list", writer, context)
         return
-    if type(value) in {dict, MappingProxyType} or type(value) is globals().get(
-        "_FrozenMapping"
-    ):
+    if type(value) in {dict, MappingProxyType} or type(value) is globals().get("_FrozenMapping"):
         _stream_emit_mapping(value, writer, context)
         return
     if is_dataclass(value) and not isinstance(value, type):

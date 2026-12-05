@@ -98,9 +98,7 @@ def _assert_stream_matches_legacy(value: object) -> None:
     ],
 )
 def test_float_series_stream_is_byte_identical(values: np.ndarray[Any, Any]) -> None:
-    series = pd.Series(
-        values, index=pd.RangeIndex(len(values), name="row"), name="signal"
-    )
+    series = pd.Series(values, index=pd.RangeIndex(len(values), name="row"), name="signal")
     series.attrs = {"source": "fixture", "revision": 3}
     _assert_stream_matches_legacy(series)
 
@@ -132,9 +130,7 @@ def test_float_stream_preserves_nan_payload_and_sign_bits(dtype: Any) -> None:
 @pytest.mark.parametrize("dtype", [">f8", ">f4"])
 def test_big_endian_nan_payloads_match_legacy_object_conversion(dtype: str) -> None:
     if dtype == ">f8":
-        bits = np.array(
-            [0x7FF0000000000042, 0xFFF8000000000123], dtype=">u8"
-        )
+        bits = np.array([0x7FF0000000000042, 0xFFF8000000000123], dtype=">u8")
     else:
         bits = np.array([0x7F800042, 0xFFC00123], dtype=">u4")
     values = bits.view(dtype)
@@ -223,9 +219,7 @@ def test_repeated_object_scalar_runs_use_bounded_frames_and_skip_generic_length(
     original_scalar_bytes = models._FingerprintStreamContext.scalar_bytes
     original_stream_length = models._stream_length
 
-    def count_scalar_bytes(
-        context: models._FingerprintStreamContext, value: object
-    ) -> bytes:
+    def count_scalar_bytes(context: models._FingerprintStreamContext, value: object) -> bytes:
         nonlocal scalar_calls
         scalar_calls += 1
         return original_scalar_bytes(context, value)
@@ -235,9 +229,7 @@ def test_repeated_object_scalar_runs_use_bounded_frames_and_skip_generic_length(
         generic_length_calls += 1
         return original_stream_length(value, context)
 
-    monkeypatch.setattr(
-        models._FingerprintStreamContext, "scalar_bytes", count_scalar_bytes
-    )
+    monkeypatch.setattr(models._FingerprintStreamContext, "scalar_bytes", count_scalar_bytes)
     monkeypatch.setattr(models, "_stream_length", count_generic_length)
 
     context = models._FingerprintStreamContext()
@@ -290,10 +282,7 @@ def test_interleaved_builtin_string_chunks_match_v1_with_bounded_batches(
 
     assert encoded_length == len(expected)
     assert writer.getvalue() == expected
-    assert factorized_sizes == [
-        min(chunk_rows, count - start)
-        for start in range(0, count, chunk_rows)
-    ] * 2
+    assert factorized_sizes == [min(chunk_rows, count - start) for start in range(0, count, chunk_rows)] * 2
     assert max(map(len, writer.parts)) <= models._FINGERPRINT_LEAF_BATCH_BYTES
 
 
@@ -363,9 +352,7 @@ def _assert_string_array_writer_matches_legacy(
 
     assert encoded_length == len(expected)
     assert writer.getvalue() == expected
-    assert all(
-        len(part) <= models._FINGERPRINT_LEAF_BATCH_BYTES for part in writer.parts
-    )
+    assert all(len(part) <= models._FINGERPRINT_LEAF_BATCH_BYTES for part in writer.parts)
     return writer
 
 
@@ -387,9 +374,7 @@ def test_string_writer_joins_exactly_one_mib() -> None:
     assert encoded_length == len(expected)
     assert writer.getvalue() == expected
     assert models._FINGERPRINT_LEAF_BATCH_BYTES in map(len, writer.parts)
-    assert all(
-        len(part) <= models._FINGERPRINT_LEAF_BATCH_BYTES for part in writer.parts
-    )
+    assert all(len(part) <= models._FINGERPRINT_LEAF_BATCH_BYTES for part in writer.parts)
 
 
 def test_interleaved_string_frame_falls_back_above_one_mib(
@@ -441,9 +426,7 @@ def test_high_cardinality_string_column_uses_actual_bounded_batch_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = models._FINGERPRINT_OBJECT_STRING_CHUNK_ROWS
-    values = np.array(
-        [f"asset-{position:04d}" for position in range(rows)], dtype=object
-    )
+    values = np.array([f"asset-{position:04d}" for position in range(rows)], dtype=object)
     frame = pd.DataFrame({"asset": values}, index=pd.RangeIndex(rows, name="row"))
     expected = models._fingerprint_bytes(frame)
     original_factorize = models.pd.factorize
@@ -491,6 +474,7 @@ def test_high_cardinality_string_column_uses_actual_bounded_batch_path(
     assert fallback_sizes == [len(frame.columns)]
     assert max(map(len, writer.parts)) <= models._FINGERPRINT_LEAF_BATCH_BYTES
 
+
 @pytest.mark.parametrize(("unique_count", "repeats"), ((500, 18), (5471, 4)))
 def test_market_cardinality_string_columns_use_stream_batches(
     unique_count: int,
@@ -498,9 +482,7 @@ def test_market_cardinality_string_columns_use_stream_batches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = unique_count * repeats
-    labels = np.array(
-        [f"asset-{position:04d}" for position in range(unique_count)], dtype=object
-    )
+    labels = np.array([f"asset-{position:04d}" for position in range(unique_count)], dtype=object)
     values = np.resize(labels, rows)
     frame = pd.DataFrame(
         {"asset": values, "signal": np.arange(rows, dtype=np.float64)},
@@ -509,13 +491,8 @@ def test_market_cardinality_string_columns_use_stream_batches(
     expected = models._fingerprint_bytes(frame)
 
     sample_count = min(models._FINGERPRINT_OBJECT_STRING_SAMPLE_ROWS, len(values) - 1)
-    sample_positions = [
-        sample * (len(values) - 2) // (sample_count - 1)
-        for sample in range(sample_count)
-    ]
-    sample_unique_ratio = (
-        len({values[position] for position in sample_positions}) / sample_count
-    )
+    sample_positions = [sample * (len(values) - 2) // (sample_count - 1) for sample in range(sample_count)]
+    sample_unique_ratio = len({values[position] for position in sample_positions}) / sample_count
     if unique_count == 5471:
         # The old 0.75 uniqueness gate rejected this interleaved full-market shape.
         assert sample_unique_ratio > 0.75
@@ -548,9 +525,7 @@ def test_market_cardinality_string_columns_use_stream_batches(
     ) -> None:
         before = len(writer.parts)
         original_write_chunk(items, writer, context)
-        string_batch_writes.append(
-            (len(items), tuple(len(part) for part in writer.parts[before:]))
-        )
+        string_batch_writes.append((len(items), tuple(len(part) for part in writer.parts[before:])))
 
     def record_fallback(
         items: np.ndarray[Any, Any],
@@ -564,15 +539,9 @@ def test_market_cardinality_string_columns_use_stream_batches(
         original_context_init(context)
         contexts.append(context)
 
-    def record_scalar_bytes(
-        context: models._FingerprintStreamContext, value: object
-    ) -> bytes:
+    def record_scalar_bytes(context: models._FingerprintStreamContext, value: object) -> bytes:
         nonlocal string_cache_hits
-        if (
-            type(value) is str
-            and value in asset_labels
-            and value in context._strings
-        ):
+        if type(value) is str and value in asset_labels and value in context._strings:
             string_cache_hits += 1
         return original_scalar_bytes(context, value)
 
@@ -594,8 +563,7 @@ def test_market_cardinality_string_columns_use_stream_batches(
     assert [item[0] for item in string_batch_writes] == expected_chunks
     assert all(len(parts) == 1 for _, parts in string_batch_writes)
     assert all(
-        8 * chunk_rows < parts[0] <= models._FINGERPRINT_LEAF_BATCH_BYTES
-        for chunk_rows, parts in string_batch_writes
+        8 * chunk_rows < parts[0] <= models._FINGERPRINT_LEAF_BATCH_BYTES for chunk_rows, parts in string_batch_writes
     )
     assert fallback_sizes == [len(frame.columns)]
     assert len(contexts) == 1
@@ -635,6 +603,7 @@ def test_string_chunk_rejects_overlength_values_before_factorize(
     assert writer.getvalue() == expected
     assert max(map(len, writer.parts)) <= models._FINGERPRINT_LEAF_BATCH_BYTES
 
+
 def test_empty_object_string_array_matches_empty_tuple_oracle() -> None:
     values = np.empty(0, dtype=object)
     writer = _assert_string_array_writer_matches_legacy(values)
@@ -655,9 +624,7 @@ def test_custom_object_column_uses_legacy_fallback() -> None:
     assert models.fingerprint_value(series) == expected
 
 
-def test_stream_handles_standard_dataframe_index_metadata_and_duplicate_columns() -> (
-    None
-):
+def test_stream_handles_standard_dataframe_index_metadata_and_duplicate_columns() -> None:
     index = pd.MultiIndex.from_arrays(
         [
             pd.Index(["A", "B", "A"], name="asset"),
@@ -673,9 +640,7 @@ def test_stream_handles_standard_dataframe_index_metadata_and_duplicate_columns(
     frame.attrs = {"tags": ("research", "snapshot"), "version": 2}
     _assert_stream_matches_legacy(frame)
     _assert_stream_matches_legacy(index)
-    _assert_stream_matches_legacy(
-        pd.CategoricalIndex(["low", "high", "low"], ordered=True, name="q")
-    )
+    _assert_stream_matches_legacy(pd.CategoricalIndex(["low", "high", "low"], ordered=True, name="q"))
     _assert_stream_matches_legacy(pd.timedelta_range("1D", periods=4, name="elapsed"))
     _assert_stream_matches_legacy(pd.RangeIndex(-2, 10, 2, name="range"))
 
@@ -703,9 +668,9 @@ def test_integer_datetime_and_timestamp_index_bulk_frames_match_legacy() -> None
     _assert_stream_matches_legacy(pd.Series(values, name="integer"))
     _assert_stream_matches_legacy(pd.Index(values, name="integer-index"))
 
-    timestamps = pd.date_range(
-        "2024-01-01", periods=256, freq="s", tz="UTC", name="time"
-    ).to_series(index=pd.RangeIndex(256))
+    timestamps = pd.date_range("2024-01-01", periods=256, freq="s", tz="UTC", name="time").to_series(
+        index=pd.RangeIndex(256)
+    )
     timestamps.iloc[31] = pd.NaT
     _assert_stream_matches_legacy(timestamps)
     _assert_stream_matches_legacy(timestamps.index)
@@ -803,16 +768,12 @@ def test_duplicate_encoded_builtin_keys_trigger_legacy_fallback(
     expected = models._fingerprint_bytes(value)
     original_scalar_bytes = models._FingerprintStreamContext.scalar_bytes
 
-    def colliding_scalar_bytes(
-        context: models._FingerprintStreamContext, key: object
-    ) -> bytes:
+    def colliding_scalar_bytes(context: models._FingerprintStreamContext, key: object) -> bytes:
         if type(key) in (str, int):
             return b"same-encoded-key"
         return original_scalar_bytes(context, key)
 
-    monkeypatch.setattr(
-        models._FingerprintStreamContext, "scalar_bytes", colliding_scalar_bytes
-    )
+    monkeypatch.setattr(models._FingerprintStreamContext, "scalar_bytes", colliding_scalar_bytes)
     with pytest.raises(models._FingerprintNotStreamable):
         models._stream_fingerprint(value, _CaptureWriter())
     assert models.fingerprint_value(value) == sha256(expected).hexdigest()
@@ -826,9 +787,7 @@ def test_prepared_report_result_with_integer_turnover_keys_streams_exactly(
     dates = pd.bdate_range("2024-01-02", periods=10, tz="UTC")
     assets = tuple(f"A{position:02d}" for position in range(8))
     factor_dates = dates[:-2]
-    index = pd.MultiIndex.from_product(
-        (factor_dates, assets), names=("date", "asset")
-    )
+    index = pd.MultiIndex.from_product((factor_dates, assets), names=("date", "asset"))
     cross_section = np.linspace(-1.0, 1.0, len(assets))
     factor = pd.Series(
         np.tile(cross_section, len(factor_dates))
@@ -838,8 +797,7 @@ def test_prepared_report_result_with_integer_turnover_keys_streams_exactly(
     )
     prices = pd.DataFrame(
         {
-            asset: (100.0 + position)
-            * (1.0 + np.arange(len(dates), dtype=float) * (position + 1) * 0.0007)
+            asset: (100.0 + position) * (1.0 + np.arange(len(dates), dtype=float) * (position + 1) * 0.0007)
             for position, asset in enumerate(assets)
         },
         index=dates,
@@ -898,9 +856,7 @@ def test_nested_lists_use_exact_legacy_envelopes(value: object) -> None:
     _assert_stream_matches_legacy(value)
 
 
-def test_repository_frozen_mapping_and_defensive_report_fields_stream_without_copies() -> (
-    None
-):
+def test_repository_frozen_mapping_and_defensive_report_fields_stream_without_copies() -> None:
     from fincore.factor_analysis.models import EventAnalysisModel
 
     event = EventAnalysisModel(
@@ -910,9 +866,7 @@ def test_repository_frozen_mapping_and_defensive_report_fields_stream_without_co
         quantile_average_returns=pd.DataFrame({"q1": [0.1, 0.2]}),
         aggregate_quantile_average_returns=pd.DataFrame({"q1": [0.3, 0.4]}),
     )
-    frozen = models.frozen_mapping(
-        {1: pd.DataFrame({"turnover": [0.1, 0.2]}), 2: event.event_windows}
-    )
+    frozen = models.frozen_mapping({1: pd.DataFrame({"turnover": [0.1, 0.2]}), 2: event.event_windows})
     _assert_stream_matches_legacy(event)
     _assert_stream_matches_legacy(frozen)
 
@@ -923,9 +877,7 @@ def test_custom_object_cells_keep_defensive_dataclass_getter_semantics(
     from fincore.factor_analysis.models import EventAnalysisModel
 
     event = EventAnalysisModel(
-        event_windows=pd.DataFrame(
-            {"custom": np.array([_CustomCell("event")], dtype=object)}
-        ),
+        event_windows=pd.DataFrame({"custom": np.array([_CustomCell("event")], dtype=object)}),
         mean_returns=pd.Series([1.0]),
         return_distribution=pd.Series([2.0]),
         quantile_average_returns=pd.DataFrame({"q1": [0.1]}),
@@ -962,9 +914,7 @@ def test_extension_dtype_and_custom_mapping_keep_legacy_fallback() -> None:
     for value in (extension, custom):
         with pytest.raises(models._FingerprintNotStreamable):
             models._stream_fingerprint(value, _CaptureWriter())
-        assert models.fingerprint_value(value) == sha256(
-            models._fingerprint_bytes(value)
-        ).hexdigest()
+        assert models.fingerprint_value(value) == sha256(models._fingerprint_bytes(value)).hexdigest()
 
 
 def test_series_subclass_override_uses_legacy_astype_semantics() -> None:
@@ -1036,9 +986,7 @@ def test_datetime_frames_are_bounded_before_writer_receives_them() -> None:
         ("ms", "UTC"),
     ],
 )
-def test_datetime_adjacent_runs_match_legacy_bytes(
-    unit: str, timezone: str
-) -> None:
+def test_datetime_adjacent_runs_match_legacy_bytes(unit: str, timezone: str) -> None:
     raw_values = np.repeat(
         np.array(
             [
@@ -1199,9 +1147,7 @@ def test_large_dataframe_uses_streaming_path_and_keeps_digest_updates_bounded(
     monkeypatch.setattr(
         models,
         "_fingerprint_pandas",
-        lambda _value: (_ for _ in ()).throw(
-            AssertionError("legacy pandas encoder used")
-        ),
+        lambda _value: (_ for _ in ()).throw(AssertionError("legacy pandas encoder used")),
     )
     assert models.fingerprint_value(frame) == expected
     assert len(updates) > 1
@@ -1223,9 +1169,7 @@ def test_research_result_fingerprinting_streams_production_payloads(
     factor_values = np.tile(cross_section, len(dates)) + np.repeat(
         np.arange(len(dates), dtype=float) * 0.01, len(assets)
     )
-    factors = pd.DataFrame(
-        {"momentum": factor_values}, index=index
-    )
+    factors = pd.DataFrame({"momentum": factor_values}, index=index)
     opens = pd.DataFrame(index=grid, columns=list(assets), dtype=float)
     for position, asset in enumerate(assets):
         opens[asset] = 100.0 + position + np.arange(len(grid), dtype=float)
@@ -1292,6 +1236,21 @@ def test_research_result_fingerprinting_streams_production_payloads(
         spec=spec,
     )
     assert result.manifest["evaluation_id"] == legacy_result.manifest["evaluation_id"]
-    assert result.manifest["result_fingerprint"] == legacy_result.manifest[
-        "result_fingerprint"
-    ]
+    assert result.manifest["result_fingerprint"] == legacy_result.manifest["result_fingerprint"]
+
+
+def test_python_string_dtype_series_and_index_stream_byte_identically() -> None:
+    default_str_series = pd.Series(["alpha", None, "beta", "alpha"], name="label")
+    nullable_str_series = pd.Series(
+        ["alpha", None, "beta", "alpha"], dtype=pd.StringDtype(storage="python"), name="nullable"
+    )
+    str_index = pd.Index(["col_a", "col_b", None, "col_c"], name="columns")
+    frame = pd.DataFrame(
+        {"momentum": [1.0, 2.0, 3.0, 4.0], "group": default_str_series},
+        index=pd.MultiIndex.from_arrays([pd.Index(["A", "B", "A", "B"], name="asset"), pd.RangeIndex(4, name="step")]),
+    )
+
+    _assert_stream_matches_legacy(default_str_series)
+    _assert_stream_matches_legacy(nullable_str_series)
+    _assert_stream_matches_legacy(str_index)
+    _assert_stream_matches_legacy(frame)
