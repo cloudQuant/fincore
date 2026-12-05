@@ -16,6 +16,9 @@ on:
   pull_request:
     branches: [master, dev]
 
+permissions:
+  contents: read
+
 jobs:
   # P0: Critical tests - fast smoke test
   test-p0:

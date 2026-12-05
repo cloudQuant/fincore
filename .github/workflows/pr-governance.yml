@@ -34,9 +34,11 @@ jobs:
           python-version: "3.11"
 
       - name: Classify changed paths
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch --no-tags --quiet origin "${{ github.base_ref }}"
-          git diff --name-only "origin/${{ github.base_ref }}...HEAD" > /tmp/changed-paths.txt
+          git fetch --no-tags --quiet origin "$BASE_REF"
+          git diff --name-only "origin/${BASE_REF}...HEAD" > /tmp/changed-paths.txt
           python scripts/ci/classify_pr_risk.py \
             --paths-file /tmp/changed-paths.txt \
             --output /tmp/classification.json
@@ -45,10 +47,11 @@ jobs:
         env:
           GOVERNANCE_ENFORCE: "false"
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           LEVEL=$(python -c "import json;print(json.load(open('/tmp/classification.json'))['risk_level'])")
-          PR_META=$(gh pr view "${{ github.event.pull_request.number }}" \
+          PR_META=$(gh pr view "$PR_NUMBER" \
             --json baseRefName,title,body,labels)
           BASE=$(python -c "import json,sys;print(json.loads(sys.argv[1])['baseRefName'])" "$PR_META")
           BODY=$(python -c "import json,sys;print(json.loads(sys.argv[1]).get('body') or '')" "$PR_META")
