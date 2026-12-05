@@ -144,8 +144,12 @@ def hill_estimator(
 
     if tail == "upper":
         tail_data = data_arr[data_arr > 0.0]
+        if len(tail_data) == 0:
+            raise ValueError("No positive returns in data; need positive observations for upper-tail Hill estimation")
     elif tail == "lower":
         tail_data = -data_arr[data_arr < 0.0]
+        if len(tail_data) == 0:
+            raise ValueError("No negative returns in data; need negative observations for lower-tail Hill estimation")
     else:
         raise ValueError("tail must be 'upper' or 'lower'")
 
@@ -333,15 +337,25 @@ def gev_fit(
     >>> print(f"xi={params['xi']:.3f}")
     """
     data_arr: np.ndarray = np.asarray(data, dtype=float).flatten()
-    data_arr = data_arr[~np.isnan(data_arr)]
+    data_arr = data_arr[np.isfinite(data_arr)]
 
     n = len(data_arr)
+    if n < 4:
+        raise ValueError("Not enough finite observations for GEV fitting (need >= 4)")
 
     if block_size is None:
-        block_size = int(np.sqrt(n))
+        block_size = max(2, int(np.sqrt(n)))
+    elif (
+        isinstance(block_size, (bool, np.bool_)) or not isinstance(block_size, (int, np.integer)) or int(block_size) < 1
+    ):
+        raise ValueError("block_size must be a positive integer")
+    else:
+        block_size = int(block_size)
 
     # Split into blocks and get maxima
     n_blocks = n // block_size
+    if n_blocks < 2:
+        raise ValueError("Not enough blocks for GEV fitting (need >= 2)")
     trimmed_data = data_arr[: n_blocks * block_size]
     block_maxima = trimmed_data.reshape(-1, block_size)
 

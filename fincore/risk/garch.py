@@ -178,15 +178,22 @@ class GARCH:
         GARCHResult
             Fitted model result.
         """
-        y = np.asarray(returns).flatten()
+        if method.upper() != "MLE":
+            raise ValueError(f"Unsupported GARCH estimation method: {method!r}. Only 'MLE' is implemented.")
+
+        y = np.asarray(returns, dtype=float).flatten()
         y = y[~np.isnan(y)]
         T = len(y)
 
         if max(self.p, self.q) + 10 > T:
             raise ValueError("Insufficient data for GARCH estimation")
+        with np.errstate(over="ignore", invalid="ignore"):
+            initial_variance = float(np.var(y))
+        if not np.all(np.isfinite(y)) or not np.isfinite(initial_variance) or initial_variance <= 0.0:
+            raise ValueError("GARCH estimation requires finite returns with positive variance")
 
         # Initialize parameters
-        omega_init = np.var(y) * 0.1
+        omega_init = initial_variance * 0.1
         alpha_init = 0.1
         beta_init = 0.85
 
@@ -263,6 +270,8 @@ class GARCH:
 
         # Compute conditional variances
         sigma2 = self._compute_conditional_var(eps, omega, alpha, beta)
+        if not np.all(np.isfinite(sigma2)) or np.any(sigma2 <= 0.0):
+            return 1e100
 
         # Remove first p+q values (burn-in)
         burn = max(self.p, self.q)
@@ -270,7 +279,10 @@ class GARCH:
         eps_valid = eps[burn:]
 
         # Log-likelihood (assuming normal innovations)
-        loglik = -0.5 * np.sum(np.log(2 * np.pi * sigma2_valid) + eps_valid**2 / sigma2_valid)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            loglik = -0.5 * np.sum(np.log(2 * np.pi * sigma2_valid) + eps_valid**2 / sigma2_valid)
+        if not np.isfinite(loglik):
+            return 1e100
 
         return float(-loglik)
 
@@ -510,12 +522,16 @@ class GJRGARCH:
         GARCHResult
             Fitted model result including leverage parameter gamma.
         """
-        y = np.asarray(returns).flatten()
+        y = np.asarray(returns, dtype=float).flatten()
         y = y[~np.isnan(y)]
         T = len(y)
 
         if T < 10:
             raise ValueError("Insufficient data for GJR-GARCH estimation")
+        with np.errstate(over="ignore", invalid="ignore"):
+            initial_variance = float(np.var(y))
+        if not np.all(np.isfinite(y)) or not np.isfinite(initial_variance) or initial_variance <= 0.0:
+            raise ValueError("GJR-GARCH estimation requires finite returns with positive variance")
 
         # Initialize parameters: omega, alpha, gamma (leverage), beta
         init_params = [0.01, 0.05, 0.05, 0.9]
@@ -573,13 +589,18 @@ class GJRGARCH:
         omega, alpha, gamma, beta = params
 
         cond_var = self._compute_conditional_var(y, omega, alpha, gamma, beta)
+        if not np.all(np.isfinite(cond_var)) or np.any(cond_var <= 0.0):
+            return 1e100
 
         # Skip initial values
         burn = 1
         var_valid = cond_var[burn:]
         y_valid = y[burn:]
 
-        loglik = -0.5 * np.sum(np.log(2 * np.pi * var_valid) + y_valid**2 / var_valid)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            loglik = -0.5 * np.sum(np.log(2 * np.pi * var_valid) + y_valid**2 / var_valid)
+        if not np.isfinite(loglik):
+            return 1e100
 
         return float(-loglik)
 
@@ -685,10 +706,13 @@ def conditional_var(
         Contains 'var' (VaR estimate), 'cond_var' (forecast variances over the
         horizon), 'result' (full model fit) and 'converged' (optimizer status).
     """
+    alpha_val = float(alpha)
+    if not np.isfinite(alpha_val) or not 0.0 < alpha_val < 1.0:
+        raise ValueError("alpha must be finite and in (0, 1)")
     forecasts, result = forecast_volatility(returns, model, horizon=horizon, **kwargs)
 
     total_var = float(np.sum(forecasts))
-    z_alpha = stats.norm.ppf(alpha)
+    z_alpha = stats.norm.ppf(alpha_val)
     var = z_alpha * np.sqrt(total_var)
 
     return {
@@ -722,11 +746,14 @@ def conditional_es(
         Contains 'es', 'cond_var' (forecast variances), 'result' and
         'converged'.
     """
+    alpha_val = float(alpha)
+    if not np.isfinite(alpha_val) or not 0.0 < alpha_val < 1.0:
+        raise ValueError("alpha must be finite and in (0, 1)")
     forecasts, result = forecast_volatility(returns, model, horizon=horizon, **kwargs)
 
     total_var = float(np.sum(forecasts))
-    z_alpha = stats.norm.ppf(alpha)
-    es = -np.sqrt(total_var) * stats.norm.pdf(z_alpha) / alpha
+    z_alpha = stats.norm.ppf(alpha_val)
+    es = -np.sqrt(total_var) * stats.norm.pdf(z_alpha) / alpha_val
 
     return {
         "es": es,
