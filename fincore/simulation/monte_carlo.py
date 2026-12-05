@@ -37,8 +37,8 @@ class MonteCarlo:
         self,
         returns: pd.Series | np.ndarray,
     ):
-        self.returns = np.asarray(returns)
-        self.returns = self.returns[~np.isnan(self.returns)]
+        self.returns = np.asarray(returns, dtype=float)
+        self.returns = self.returns[np.isfinite(self.returns)]
 
         if len(self.returns) == 0:
             raise ValueError("Returns cannot be empty or all NaN")
@@ -131,7 +131,7 @@ class MonteCarlo:
         float
             VaR at the specified significance level.
         """
-        result = self.simulate(n_paths=n_paths, horizon=horizon)
+        result = self.simulate(n_paths=n_paths, horizon=horizon, seed=seed)
         return result.var(alpha)
 
     def cvar(
@@ -157,7 +157,7 @@ class MonteCarlo:
         float
             CVaR at the specified significance level.
         """
-        result = self.simulate(n_paths=n_paths, horizon=horizon)
+        result = self.simulate(n_paths=n_paths, horizon=horizon, seed=seed)
         return result.cvar(alpha)
 
     def price_paths(

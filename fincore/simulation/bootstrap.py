@@ -54,8 +54,8 @@ def bootstrap(
     >>> boot_mean = bootstrap(returns, n_samples=10000, statistic="mean")
     >>> np.percentile(boot_mean, [2.5, 97.5])  # 95% CI
     """
-    arr = np.asarray(returns)
-    arr = arr[~np.isnan(arr)]
+    arr = np.asarray(returns, dtype=float)
+    arr = arr[np.isfinite(arr)]
 
     if len(arr) == 0:
         raise ValueError("Cannot bootstrap empty returns")
@@ -162,7 +162,7 @@ def _sharpe_statistic(returns: np.ndarray) -> float:
     mean = np.mean(returns)
     std = np.std(returns, ddof=1)
     if std == 0:
-        return np.nan if mean == 0 else np.inf
+        return np.nan if mean == 0 else (np.inf if mean > 0 else -np.inf)
     return float(mean / std * np.sqrt(252))
 
 
@@ -178,7 +178,7 @@ def _sortino_statistic(returns: np.ndarray) -> float:
     downside_std = np.std(downside, ddof=1)
 
     if downside_std == 0:
-        return np.nan if mean == 0 else np.inf
+        return np.nan if mean == 0 else (np.inf if mean > 0 else -np.inf)
     return float(mean / downside_std * np.sqrt(252))
 
 
@@ -206,19 +206,28 @@ def bootstrap_summary(
     dict
         Dictionary containing bootstrap statistics for multiple metrics.
     """
+    if not (0 < alpha < 1):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+
     result = {}
 
-    # Statistic functions take ndarrays; coerce once so pandas Series is
-    # converted without changing any statistic values.
+    # Statistic functions take ndarrays; coerce once and drop non-finite values.
     returns_arr = np.asarray(returns, dtype=float)
+    returns_arr = returns_arr[np.isfinite(returns_arr)]
+    if len(returns_arr) == 0:
+        raise ValueError("Cannot bootstrap empty returns")
 
     for stat_name in ["mean", "std", "sharpe", "sortino"]:
-        boot_dist = bootstrap(returns, n_samples=n_samples, statistic=stat_name, seed=seed)
+        boot_dist = bootstrap(returns_arr, n_samples=n_samples, statistic=stat_name, seed=seed)
+        finite_boot = boot_dist[np.isfinite(boot_dist)]
+        se = float(np.std(finite_boot, ddof=1)) if len(finite_boot) >= 2 else np.nan
+        ci_lower = float(np.percentile(finite_boot, alpha / 2 * 100)) if len(finite_boot) > 0 else np.nan
+        ci_upper = float(np.percentile(finite_boot, (1 - alpha / 2) * 100)) if len(finite_boot) > 0 else np.nan
         result[stat_name] = {
             "value": float(_get_statistic_fn(stat_name)(returns_arr)),
-            "se": float(np.std(boot_dist, ddof=1)),  # Standard error
-            "ci_lower": float(np.percentile(boot_dist, alpha / 2 * 100)),
-            "ci_upper": float(np.percentile(boot_dist, (1 - alpha / 2) * 100)),
+            "se": se,
+            "ci_lower": ci_lower,
+            "ci_upper": ci_upper,
         }
 
     return result
