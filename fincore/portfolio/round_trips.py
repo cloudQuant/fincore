@@ -174,14 +174,18 @@ def groupby_consecutive(txn, max_delta=_DEFAULT_MAX_DELTA):
             return np.nan
         return (transaction.amount * transaction.price).sum() / transaction.amount.sum()
 
+    if txn.empty:
+        empty_idx = pd.DatetimeIndex([], name="dt", tz=getattr(txn.index, "tz", None))
+        return pd.DataFrame(columns=["amount", "symbol", "price"], index=empty_idx)
+
     out = []
-    for sym, t in txn.groupby("symbol"):
-        t = t.sort_index()
+    for _sym, t in txn.groupby("symbol"):
+        t = t.sort_index().copy()
         t.index.name = "dt"
         t.index = pd.to_datetime(t.index)
         t = t.reset_index()
 
-        t["order_sign"] = t.amount > 0
+        t["order_sign"] = np.sign(t.amount)
         t["block_dir"] = (t.order_sign.shift(1) != t.order_sign).astype(int).cumsum()
         t["block_time"] = ((t.dt - t.dt.shift(1)) > max_delta).astype(int).cumsum()
         grouped_price = t.groupby(["block_dir", "block_time"])[["amount", "price"]].apply(vwap)
@@ -237,6 +241,8 @@ def extract_round_trips(transactions, portfolio_value=None):
         qty_stack = deque()  # deque of (signed_price, quantity, dt)
         for row in trans_sym.itertuples():
             dt = row.Index
+            if pd.isna(row.amount) or row.amount == 0 or pd.isna(row.price):
+                continue
             if row.price < 0:
                 warnings.warn("Negative price detected, ignoring for round-trip.", stacklevel=2)
                 continue
@@ -292,22 +298,20 @@ def extract_round_trips(transactions, portfolio_value=None):
     roundtrips["duration"] = roundtrips["close_dt"].sub(roundtrips["open_dt"])
 
     if portfolio_value is not None:
-        # Need to normalize so that we can join
-        pv = pd.DataFrame(
-            portfolio_value,
-            columns=["portfolio_value"],
-        ).assign(date=portfolio_value.index)
+        pv_dates = pd.to_datetime(portfolio_value.index).floor("D")
+        pv = pd.DataFrame({"portfolio_value": portfolio_value.to_numpy()}, index=pv_dates).groupby(level=0).last()
+        pv.index.name = "date"
 
-        roundtrips["date"] = roundtrips.close_dt.apply(lambda close_dt: close_dt.replace(hour=0, minute=0, second=0))
-        # Convert 'roundtrips.date' to UTC to match 'portfolio_value.index'
-        if pv.index.tz is not None:
-            # Only localize if not already tz-aware
-            if roundtrips["date"].dt.tz is None:
-                roundtrips["date"] = roundtrips["date"].dt.tz_localize("UTC")
-            else:
-                roundtrips["date"] = roundtrips["date"].dt.tz_convert("UTC")
+        rt_dates = pd.to_datetime(roundtrips["close_dt"]).dt.floor("D")
+        pv_tz = pv.index.tz
+        rt_tz = rt_dates.dt.tz
+        if pv_tz is not None:
+            rt_dates = rt_dates.dt.tz_localize(pv_tz) if rt_tz is None else rt_dates.dt.tz_convert(pv_tz)
+        elif rt_tz is not None:
+            rt_dates = rt_dates.dt.tz_localize(None)
 
-        tmp = roundtrips.join(pv, on="date", lsuffix="_")
+        roundtrips["date"] = rt_dates
+        tmp = roundtrips.join(pv, on="date")
 
         roundtrips["returns"] = tmp.pnl / tmp.portfolio_value
         roundtrips = roundtrips.drop("date", axis="columns")
@@ -333,9 +337,13 @@ def add_closing_transactions(positions, transactions):
         Transactions with closing transactions appended.
     """
     closed_txns = transactions[["symbol", "amount", "price"]]
+    if positions.empty:
+        return closed_txns[closed_txns.amount != 0]
 
-    pos_at_end = positions.drop("cash", axis=1).iloc[-1]
+    pos_at_end = positions.drop("cash", axis=1, errors="ignore").iloc[-1]
     open_pos = pos_at_end.replace(0, np.nan).dropna()
+    if open_pos.empty:
+        return closed_txns[closed_txns.amount != 0]
     # Add closing transactions one second after the close to be sure
     # they don't conflict with other transactions executed at that time.
     end_dt = open_pos.name + pd.Timedelta(seconds=1)
