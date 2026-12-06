@@ -2367,7 +2367,7 @@ def _stream_write_float_tuple(values: np.ndarray[Any, Any], writer: Any) -> None
         frames[:, 12:17] = np.frombuffer(b"float", dtype=np.uint8)
         frames[:, 17:25] = np.frombuffer((8).to_bytes(8, "big"), dtype=np.uint8)
         frames[:, 25:33] = payload
-        writer.write(memoryview(frames).cast("B"))
+        writer.write(frames.data.cast("B"))
 
 
 def _stream_tuple_array(values: Any, dtype: Any, writer: Any, context: _FingerprintStreamContext) -> None:
