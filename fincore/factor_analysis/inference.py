@@ -392,43 +392,49 @@ def fama_macbeth(
     if len(missing_assets):
         raise ValueError(f"exposures are missing return asset columns: {list(missing_assets)!r}")
 
+    y_mat = returns.to_numpy(dtype=float)
     if len(exposures) == 1:
-        static = exposures.iloc[0].reindex(returns.columns)
-        aligned_exposures = pd.DataFrame(
-            np.tile(static.to_numpy(dtype=float), (len(returns), 1)),
-            index=returns.index,
-            columns=returns.columns,
-        )
+        static_vec = exposures.iloc[0].reindex(returns.columns).to_numpy(dtype=float)
+        x_mat = np.broadcast_to(static_vec, y_mat.shape)
     else:
-        aligned_exposures = exposures.reindex(index=returns.index, columns=returns.columns)
+        x_mat = exposures.reindex(index=returns.index, columns=returns.columns).to_numpy(dtype=float)
 
-    estimates: list[float] = []
-    alphas: list[float] = []
-    for t in returns.index:
-        y = returns.loc[t].to_numpy(dtype=float)
-        x = aligned_exposures.loc[t].to_numpy(dtype=float)
-        mask = np.isfinite(y) & np.isfinite(x)
-        if mask.sum() < 2 or np.std(x[mask]) < 1e-15:
-            continue
-        design = np.column_stack((np.ones(mask.sum()), x[mask]))
-        coefficients, _, rank, _ = np.linalg.lstsq(design, y[mask], rcond=None)
-        if rank < 2:  # pragma: no cover - protected by the variance guard
-            continue
-        alphas.append(float(coefficients[0]))
-        estimates.append(float(coefficients[1]))
+    mask = np.isfinite(y_mat) & np.isfinite(x_mat)
+    n_obs = mask.sum(axis=1)
+    cand_rows = n_obs >= 2
+    if cand_rows.any():
+        y_sub = y_mat[cand_rows]
+        x_sub = x_mat[cand_rows]
+        m_sub = mask[cand_rows]
+        n_sub = n_obs[cand_rows].astype(float)
 
-    if covariance == "newey-west" and newey_west_lags >= len(estimates):
+        x_clean = np.where(m_sub, x_sub, 0.0)
+        y_clean = np.where(m_sub, y_sub, 0.0)
+        xm = x_clean.sum(axis=1) / n_sub
+        ym = y_clean.sum(axis=1) / n_sub
+
+        xc = np.where(m_sub, x_sub - xm[:, None], 0.0)
+        yc = np.where(m_sub, y_sub - ym[:, None], 0.0)
+        vx = np.einsum("ij,ij->i", xc, xc)
+        x_std = np.sqrt(vx / n_sub)
+        valid_cs = x_std >= 1e-15
+
+        slopes = np.einsum("ij,ij->i", xc[valid_cs], yc[valid_cs]) / vx[valid_cs]
+        intercepts = ym[valid_cs] - slopes * xm[valid_cs]
+    else:
+        slopes = np.empty(0, dtype=float)
+        intercepts = np.empty(0, dtype=float)
+
+    if covariance == "newey-west" and newey_west_lags >= len(slopes):
         raise ValueError("newey_west_lags must be smaller than the fitted cross-section count")
 
-    if not estimates:
+    if len(slopes) == 0:
         empty = pd.DataFrame(columns=["mean", "std_error", "t_stat"], index=["intercept", "exposure"])
         empty.attrs["covariance"] = covariance
         empty.attrs["newey_west_lags"] = newey_west_lags if covariance == "newey-west" else None
         empty.attrs["n_cross_sections"] = 0
         return empty
 
-    slopes = np.asarray(estimates, dtype=float)
-    intercepts = np.asarray(alphas, dtype=float)
     mean_slope = float(np.mean(slopes))
     mean_intercept = float(np.mean(intercepts))
     if covariance == "newey-west":

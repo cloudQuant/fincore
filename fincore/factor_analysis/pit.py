@@ -76,26 +76,52 @@ def materialize_pit_factor(
     if dates.empty:
         return _empty_factor(dates)
 
-    index_entries: list[tuple[pd.Timestamp, Hashable]] = []
-    values: list[float] = []
-    for evaluation_date in dates:
-        eligible = ledger.loc[(ledger["known_at"] <= evaluation_date) & (ledger["effective_from"] <= evaluation_date)]
-        if eligible.empty:
-            continue
-        latest = (
-            eligible.sort_values(["effective_from", "known_at", "as_of"], kind="stable")
-            .groupby("asset", sort=False, observed=True)
-            .tail(1)
-        )
-        latest = latest.loc[latest["in_universe"]]
-        for asset, value in zip(latest["asset"].to_list(), latest["value"].to_list(), strict=True):
-            index_entries.append((evaluation_date, cast("Hashable", asset)))
-            values.append(float(cast("Any", value)))
-
-    if not index_entries:
+    # Global stable sort once: since validated rows obey as_of <= known_at <= effective_from,
+    # eligibility on date d reduces to effective_from <= d, which is a prefix of sorted_ledger.
+    sorted_ledger = ledger.sort_values(["effective_from", "known_at", "as_of"], kind="stable")
+    dedup = sorted_ledger.drop_duplicates(subset=["asset", "effective_from"], keep="last").reset_index(drop=True)
+    n_dedup = len(dedup)
+    if n_dedup == 0:
         return _empty_factor(dates)
-    index = pd.MultiIndex.from_tuples(index_entries, names=("date", "asset"))
-    return pd.Series(values, index=index, name="factor", dtype=float)
+
+    eff_idx = pd.DatetimeIndex(dedup["effective_from"])
+    cutoffs = np.asarray(eff_idx.searchsorted(dates, side="right"), dtype=np.int64)
+    if int(cutoffs[-1]) == 0:
+        return _empty_factor(dates)
+
+    asset_codes, _ = pd.factorize(dedup["asset"], sort=False)
+    n_assets = int(asset_codes.max()) + 1
+    order_by_asset = np.argsort(asset_codes, kind="mergesort")
+    counts = np.bincount(asset_codes[order_by_asset], minlength=n_assets)
+    asset_pos_groups = np.split(order_by_asset, np.cumsum(counts)[:-1])
+
+    in_univ = dedup["in_universe"].to_numpy(dtype=bool, copy=False)
+    sel = np.full((len(dates), n_assets), -1, dtype=np.int64)
+    for u, pos_u in enumerate(asset_pos_groups):
+        idx_u = np.searchsorted(pos_u, cutoffs, side="left") - 1
+        valid = idx_u >= 0
+        if not valid.any():
+            continue
+        chosen = pos_u[idx_u[valid]]
+        keep = in_univ[chosen]
+        if keep.any():
+            sel[np.flatnonzero(valid)[keep], u] = chosen[keep]
+
+    valid_t, valid_u = np.nonzero(sel >= 0)
+    if len(valid_t) == 0:
+        return _empty_factor(dates)
+
+    chosen_pos = sel[valid_t, valid_u]
+    sort_key = valid_t.astype(np.int64) * (n_dedup + 1) + chosen_pos
+    perm = np.argsort(sort_key)
+    final_t = valid_t[perm]
+    final_pos = chosen_pos[perm]
+
+    asset_index = pd.Index(dedup["asset"].to_list(), tupleize_cols=False).take(final_pos)
+    date_index = dates.take(final_t)
+    index = pd.MultiIndex.from_arrays((date_index, asset_index), names=("date", "asset"))
+    vals = dedup["value"].to_numpy(dtype=float, copy=False)[final_pos]
+    return pd.Series(vals, index=index, name="factor", dtype=float)
 
 
 def validate_pit_alignment(points: Sequence[PITPoint]) -> None:
@@ -132,7 +158,11 @@ def _validated_observation_ledger(observations: pd.DataFrame, dates: pd.Datetime
         raise ValueError("observations must contain at least one row")
 
     ledger = cast("pd.DataFrame", observations.loc[:, list(required)].copy(deep=True))
-    if ledger["asset"].isna().any() or not all(isinstance(asset, Hashable) for asset in ledger["asset"]):
+    asset_col = ledger["asset"]
+    if asset_col.isna().any() or (
+        bool(getattr(asset_col.dtype, "hasobject", False))
+        and not all(isinstance(asset, Hashable) for asset in asset_col)
+    ):
         raise ValueError("observation assets must be non-missing hashable values")
     for column in ("as_of", "known_at", "effective_from"):
         try:
@@ -161,9 +191,10 @@ def _validated_observation_ledger(observations: pd.DataFrame, dates: pd.Datetime
     ledger["value"] = values
 
     universe = ledger["in_universe"]
-    if universe.isna().any() or not all(isinstance(value, (bool, np.bool_)) for value in universe):
-        raise ValueError("in_universe must contain non-missing boolean values")
-    ledger["in_universe"] = universe.astype(bool)
+    if universe.dtype != bool:
+        if universe.isna().any() or not all(isinstance(value, (bool, np.bool_)) for value in universe):
+            raise ValueError("in_universe must contain non-missing boolean values")
+        ledger["in_universe"] = universe.astype(bool)
     return cast("pd.DataFrame", ledger)
 
 
