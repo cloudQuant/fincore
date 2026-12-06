@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
-from scipy import optimize, stats
+from scipy import optimize, signal, stats
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -34,6 +34,8 @@ __all__ = [
     "conditional_var",
     "forecast_volatility",
 ]
+
+_LFILTER_B = np.array([1.0], dtype=float)
 
 
 @dataclass
@@ -213,15 +215,37 @@ class GARCH:
 
         if self.mean_model == "zero":
             bounds = bounds[1:]
+            y2_prev = y[:-1] * y[:-1]
+            burn = max(self.p, self.q)
+            y_valid2 = y[burn:] * y[burn:]
 
-        # Optimize log-likelihood
-        result = optimize.minimize(
-            self._neg_log_likelihood,
-            init_params,
-            args=(y,),
-            bounds=bounds,
-            method="L-BFGS-B",
-        )
+            def _fast_zero_nll(params: np.ndarray) -> float:
+                omega_p, alpha_p, beta_p = float(params[0]), float(params[1]), float(params[2])
+                if initial_variance <= 0.0:
+                    return 1e100
+                with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                    u = omega_p + alpha_p * y2_prev
+                    tail, _ = signal.lfilter(_LFILTER_B, [1.0, -beta_p], u, zi=[beta_p * initial_variance])
+                    if not np.all(np.isfinite(tail)) or np.any(tail <= 0.0):
+                        return 1e100
+                    sigma2_valid = tail[burn - 1 :] if burn >= 1 else np.concatenate(([initial_variance], tail))
+                    loglik = -0.5 * np.sum(np.log(2.0 * np.pi * sigma2_valid) + y_valid2 / sigma2_valid)
+                return float(-loglik) if np.isfinite(loglik) else 1e100
+
+            result = optimize.minimize(
+                _fast_zero_nll,
+                init_params,
+                bounds=bounds,
+                method="L-BFGS-B",
+            )
+        else:
+            result = optimize.minimize(
+                self._neg_log_likelihood,
+                init_params,
+                args=(y,),
+                bounds=bounds,
+                method="L-BFGS-B",
+            )
 
         # Extract parameters
         params_opt = result.x
@@ -293,14 +317,18 @@ class GARCH:
         alpha: float,
         beta: float,
     ) -> np.ndarray:
-        """Compute conditional variances."""
+        """Compute conditional variances via first-order IIR recursion."""
         T = len(eps)
-        sigma2 = np.ones(T) * float(np.var(eps))
-
-        for t in range(1, T):
-            # GARCH(1,1): sigma2[t] = omega + alpha*eps[t-1]^2 + beta*sigma2[t-1]
-            sigma2[t] = omega + alpha * eps[t - 1] ** 2 + beta * sigma2[t - 1]
-
+        s0 = float(np.var(eps))
+        if T <= 1:
+            return np.full(T, s0, dtype=float)
+        sigma2 = np.empty(T, dtype=float)
+        sigma2[0] = s0
+        beta_f = float(beta)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            u = float(omega) + float(alpha) * (eps[:-1] * eps[:-1])
+            tail, _ = signal.lfilter(_LFILTER_B, [1.0, -beta_f], u, zi=[beta_f * s0])
+        sigma2[1:] = tail
         return sigma2
 
 
@@ -543,10 +571,31 @@ class GJRGARCH:
             (1e-6, 1.0),  # beta
         ]
 
+        y_prev = y[:-1]
+        y2_prev = y_prev * y_prev
+        neg_y2_prev = np.where(y_prev < 0.0, y2_prev, 0.0)
+        y_valid2 = y[1:] * y[1:]
+
+        def _fast_gjr_nll(params: np.ndarray) -> float:
+            omega_p, alpha_p, gamma_p, beta_p = (
+                float(params[0]),
+                float(params[1]),
+                float(params[2]),
+                float(params[3]),
+            )
+            if initial_variance <= 0.0:
+                return 1e100
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                u = omega_p + alpha_p * y2_prev + gamma_p * neg_y2_prev
+                var_valid, _ = signal.lfilter(_LFILTER_B, [1.0, -beta_p], u, zi=[beta_p * initial_variance])
+                if not np.all(np.isfinite(var_valid)) or np.any(var_valid <= 0.0):
+                    return 1e100
+                loglik = -0.5 * np.sum(np.log(2.0 * np.pi * var_valid) + y_valid2 / var_valid)
+            return float(-loglik) if np.isfinite(loglik) else 1e100
+
         result = optimize.minimize(
-            self._neg_log_likelihood,
+            _fast_gjr_nll,
             init_params,
-            args=(y,),
             bounds=bounds,
             method="L-BFGS-B",
         )
@@ -612,17 +661,20 @@ class GJRGARCH:
         gamma: float,
         beta: float,
     ) -> np.ndarray:
-        """Compute conditional variances with leverage effect."""
+        """Compute conditional variances with leverage effect via IIR filter."""
         T = len(y)
-        sigma2 = np.ones(T) * float(np.var(y))
-
-        for t in range(1, T):
-            # Indicator for negative shock
-            indicator = 1 if y[t - 1] < 0 else 0
-
-            # GJR-GARCH variance recursion
-            sigma2[t] = omega + alpha * y[t - 1] ** 2 + gamma * indicator * y[t - 1] ** 2 + beta * sigma2[t - 1]
-
+        s0 = float(np.var(y))
+        if T <= 1:
+            return np.full(T, s0, dtype=float)
+        sigma2 = np.empty(T, dtype=float)
+        sigma2[0] = s0
+        y_prev = y[:-1]
+        y2_prev = y_prev * y_prev
+        beta_f = float(beta)
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            u = float(omega) + float(alpha) * y2_prev + float(gamma) * np.where(y_prev < 0.0, y2_prev, 0.0)
+            tail, _ = signal.lfilter(_LFILTER_B, [1.0, -beta_f], u, zi=[beta_f * s0])
+        sigma2[1:] = tail
         return sigma2
 
 
