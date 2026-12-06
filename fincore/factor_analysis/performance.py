@@ -165,9 +165,28 @@ def _apply_groupwise_weights(
 ) -> pd.Series:
     """Apply the reviewed weight transformation once per date/group bucket."""
 
-    result = pd.Series(np.nan, index=values.index, name="factor", dtype=float)
-    for _, group in values.groupby(list(keys), observed=False, sort=True):
-        result.loc[group.index] = _to_weights(group, demeaned=demeaned, equal_weight=equal_weight)
+    if values.empty:
+        return pd.Series(np.nan, index=values.index, name="factor", dtype=float)
+    weights = values.astype(float).copy(deep=True)
+    grouped = weights.groupby(list(keys), observed=False, sort=False)
+    if equal_weight:
+        if demeaned:
+            weights = weights - grouped.transform("median")
+        negative = weights < 0
+        positive = weights > 0
+        signed = pd.Series(np.where(weights.isna(), np.nan, 0.0), index=weights.index, dtype=float)
+        if demeaned:
+            neg_cnt = negative.astype(float).groupby(list(keys), observed=False, sort=False).transform("sum")
+            pos_cnt = positive.astype(float).groupby(list(keys), observed=False, sort=False).transform("sum")
+            signed = signed.mask(negative, -1.0 / neg_cnt).mask(positive, 1.0 / pos_cnt)
+        else:
+            signed = signed.mask(negative, -1.0).mask(positive, 1.0)
+        weights = signed
+    elif demeaned:
+        weights = weights - grouped.transform("mean")
+    gross = weights.abs().groupby(list(keys), observed=False, sort=False).transform("sum")
+    result = weights / gross.where(gross > 0.0)
+    result.name = "factor"
     return result
 
 
@@ -303,12 +322,16 @@ def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1
     selected = copied[copied == quantile]
     if selected.empty:
         return pd.Series([], dtype=float, name=quantile)
-    dates: list[object] = []
-    names: list[set[object]] = []
-    for date, group in selected.groupby(level="date", observed=False, sort=True):
-        dates.append(date)
-        names.append(set(group.index.get_level_values("asset")))
-    selected_dates = pd.DatetimeIndex(dates, name="date")
+    sel_dates_raw = pd.DatetimeIndex(selected.index.get_level_values("date"))
+    valid_mask = ~sel_dates_raw.isna()
+    if not valid_mask.any():
+        return pd.Series([], dtype=float, name=quantile)
+    if not valid_mask.all():
+        sel_dates_raw = sel_dates_raw[valid_mask]
+        asset_vals = selected.index.get_level_values("asset")[valid_mask]
+    else:
+        asset_vals = selected.index.get_level_values("asset")
+    selected_dates = pd.DatetimeIndex(sel_dates_raw.unique(), name="date").sort_values()
     # ``groupby`` materializes scalar timestamps and loses the source level's
     # frequency.  When this quantile is represented on every source date, use
     # that public MultiIndex level directly, matching the pinned Series index
@@ -317,11 +340,21 @@ def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1
     date_level_position = multi_index.names.index("date")
     source_dates = pd.DatetimeIndex(multi_index.levels[date_level_position], name="date")
     index = source_dates if selected_dates.equals(source_dates) else selected_dates
-    turnover = pd.Series(np.nan, index=index, name=quantile, dtype=float)
-    for position in range(period, len(names)):
-        current = names[position]
-        turnover.iloc[position] = len(current - names[position - period]) / len(current) if current else np.nan
-    return turnover
+
+    row_dates = selected_dates.get_indexer(sel_dates_raw)
+    asset_codes, uniques = pd.factorize(asset_vals, sort=False)
+    present = np.zeros((len(index), len(uniques)), dtype=bool)
+    present[row_dates, asset_codes] = True
+
+    turnover_vals = np.full(len(index), np.nan, dtype=float)
+    if len(index) > period:
+        curr = present[period:]
+        prev = present[:-period]
+        curr_cnt = curr.sum(axis=1)
+        new_cnt = (curr & ~prev).sum(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            turnover_vals[period:] = np.where(curr_cnt > 0, new_cnt / curr_cnt, np.nan)
+    return pd.Series(turnover_vals, index=index, name=quantile, dtype=float)
 
 
 def factor_rank_autocorrelation(factor_data: pd.DataFrame, period: int = 1) -> pd.Series:
