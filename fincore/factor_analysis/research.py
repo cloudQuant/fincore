@@ -1293,15 +1293,33 @@ def _evaluate_period(
         )
         return ic_rows, quantile_rows, spread_rows, turnover_rows
 
-    grouped = data.groupby(level="date", observed=False, sort=True)
-    counts = grouped["factor"].size()
+    date_grouper = data.index.get_level_values("date")
+    counts = data.groupby(level="date", observed=False, sort=True)["factor"].size()
+    skipped_dates = int((counts < spec.min_assets).sum())
     pearson: dict[Any, float] = {}
-    skipped_dates = 0
-    for date, group in grouped:
-        if len(group) < spec.min_assets:
-            skipped_dates += 1
-            continue
-        pearson[date] = _safe_corr(group["factor"], group[label])
+    eligible_dates = counts.index[counts >= spec.min_assets]
+    if len(eligible_dates):
+        f_vals = data["factor"].astype(float)
+        r_vals = data[label].astype(float)
+        valid_pair = f_vals.notna() & r_vals.notna()
+        f_clean = f_vals.where(valid_pair)
+        r_clean = r_vals.where(valid_pair)
+        fc = (f_clean - f_clean.groupby(date_grouper, sort=False).transform("mean")).to_numpy(dtype=float)
+        rc = (r_clean - r_clean.groupby(date_grouper, sort=False).transform("mean")).to_numpy(dtype=float)
+        p_stats = (
+            pd.DataFrame(
+                {"p": fc * rc, "fs": fc * fc, "rs": rc * rc, "v": valid_pair.astype(int).to_numpy()},
+                index=data.index,
+            )
+            .groupby(level="date", observed=False, sort=True)
+            .sum(min_count=1)
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            p_den = np.sqrt(p_stats["fs"] * p_stats["rs"])
+            p_corr = p_stats["p"] / p_den
+        p_corr = p_corr.where((p_stats["v"] >= 2) & (p_den > 0.0))
+        for dt_val, c_val in p_corr.reindex(eligible_dates).items():
+            pearson[dt_val] = float(c_val) if c_val is not None and np.isfinite(c_val) else math.nan
     if skipped_dates:
         _diagnose(
             diagnostics,
@@ -1373,7 +1391,10 @@ def _evaluate_period(
         (int(quantile), date): int(count) for (quantile, date), count in count_frame.items() if pd.notna(quantile)
     }
     filtered_quantiles = 0
-    for (quantile, date), row in mean_returns.iterrows():
+    q_levels = mean_returns.index.get_level_values(0)
+    d_levels = mean_returns.index.get_level_values(1)
+    m_vals = mean_returns[label].to_numpy(dtype=float)
+    for quantile, date, mean_val in zip(q_levels, d_levels, m_vals, strict=True):
         if pd.isna(quantile):
             continue
         quantile_number = int(quantile)
@@ -1387,7 +1408,7 @@ def _evaluate_period(
                 "factor": factor,
                 "period": label,
                 "quantile": quantile_number,
-                "mean_return": float(row[label]),
+                "mean_return": float(mean_val),
                 "n_assets": count,
             }
         )
@@ -1508,20 +1529,27 @@ def _correlation_rows(
     rows: list[dict[str, object]] = []
     for left_position, left in enumerate(names):
         for right in names[left_position + 1 :]:
-            correlations: list[float] = []
-            skipped = 0
             left_matrix = matrix_lookup[left]
             right_matrix = matrix_lookup[right]
-            for row in range(left_matrix.shape[0]):
-                valid = np.isfinite(left_matrix[row]) & np.isfinite(right_matrix[row])
-                if int(valid.sum()) < spec.min_assets:
-                    skipped += 1
-                    continue
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", RuntimeWarning)
-                    value = float(np.corrcoef(left_matrix[row][valid], right_matrix[row][valid])[0, 1])
-                if np.isfinite(value):
-                    correlations.append(value)
+            valid = np.isfinite(left_matrix) & np.isfinite(right_matrix)
+            n_valid = valid.sum(axis=1)
+            eligible = n_valid >= spec.min_assets
+            skipped = int((~eligible).sum())
+            if eligible.any():
+                l_sub = left_matrix[eligible]
+                r_sub = right_matrix[eligible]
+                v_sub = valid[eligible]
+                n_sub = n_valid[eligible][:, None]
+                l_mean = np.where(v_sub, l_sub, 0.0).sum(axis=1, keepdims=True) / n_sub
+                r_mean = np.where(v_sub, r_sub, 0.0).sum(axis=1, keepdims=True) / n_sub
+                lc = np.where(v_sub, l_sub - l_mean, 0.0)
+                rc = np.where(v_sub, r_sub - r_mean, 0.0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    den = np.sqrt((lc * lc).sum(axis=1) * (rc * rc).sum(axis=1))
+                    row_corrs = np.where((n_sub[:, 0] >= 2) & (den > 0.0), (lc * rc).sum(axis=1) / den, np.nan)
+                correlations = [float(v) for v in row_corrs if np.isfinite(v)]
+            else:
+                correlations = []
             mean, deviation, _, count = _summary(correlations)
             rows.append(
                 {

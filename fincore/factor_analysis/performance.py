@@ -89,22 +89,88 @@ def factor_information_coefficient(
         keys.append(copied["group"])
         names.append("group")
 
-    rows: list[dict[object, float]] = []
-    index_values: list[object] = []
-    for key, group in copied.groupby(keys, observed=False, sort=True):
-        rows.append({column: group["factor"].corr(group[column], method="spearman") for column in columns})
-        # Pandas 3 yields a one-tuple when the grouper is supplied as a
-        # one-element list.  The strict output contract is a DatetimeIndex,
-        # not an object index of singleton tuples.
-        index_values.append(key if by_group else key[0] if isinstance(key, tuple) else key)
-
-    index: pd.Index
+    group_sizes = copied.groupby(keys, observed=False, sort=True).size()
+    out_index: pd.Index
     if by_group:
-        tuples: list[tuple[Any, ...]] = [value if isinstance(value, tuple) else (value,) for value in index_values]
-        index = pd.MultiIndex.from_tuples(tuples, names=names)
+        tuples: list[tuple[Any, ...]] = [value if isinstance(value, tuple) else (value,) for value in group_sizes.index]
+        if tuples:
+            out_index = pd.MultiIndex.from_tuples(tuples, names=names)
+        else:
+            out_index = pd.MultiIndex.from_arrays(
+                [pd.DatetimeIndex([], name="date"), pd.Index([], name="group")],
+                names=names,
+            )
     else:
-        index = pd.DatetimeIndex(index_values, name="date")
-    return pd.DataFrame(rows, index=index, columns=columns, dtype=float)
+        raw_idx = [value[0] if isinstance(value, tuple) else value for value in group_sizes.index]
+        out_index = pd.DatetimeIndex(raw_idx, name="date")
+
+    if len(columns) == 0 or len(out_index) == 0:
+        return pd.DataFrame(index=out_index, columns=columns, dtype=float)
+
+    col_list = list(columns)
+    factor_s = copied["factor"].astype(float)
+    ret_df = copied.loc[:, col_list].astype(float)
+    has_missing = bool(factor_s.isna().any() or ret_df.isna().any().any())
+    if by_group and copied["group"].isna().any():
+        has_missing = True
+
+    def _normalize_group_index(idx: pd.Index) -> pd.Index:
+        if not by_group and not isinstance(idx, pd.DatetimeIndex):
+            return pd.DatetimeIndex([v[0] if isinstance(v, tuple) else v for v in idx], name="date")
+        if by_group and not isinstance(idx, pd.MultiIndex):
+            tup = [v if isinstance(v, tuple) else (v,) for v in idx]
+            return pd.MultiIndex.from_tuples(tup, names=names) if tup else out_index[:0]
+        return idx
+
+    if not has_missing:
+        work = ret_df.copy()
+        f_col = "__fincore_factor__"
+        while f_col in work.columns:
+            f_col += "_"
+        work[f_col] = factor_s
+        ranked = work.groupby(keys, observed=True, sort=False).rank(method="average")
+        centered = ranked - ranked.groupby(keys, observed=True, sort=False).transform("mean")
+        f_c = centered[f_col].to_numpy(dtype=float)
+        r_c = centered[col_list].to_numpy(dtype=float)
+        prod_df = pd.DataFrame(f_c[:, None] * r_c, index=copied.index, columns=columns)
+        r_sq_df = pd.DataFrame(r_c * r_c, index=copied.index, columns=columns)
+        f_sq_s = pd.Series(f_c * f_c, index=copied.index)
+
+        num = prod_df.groupby(keys, observed=True, sort=True).sum()
+        den_r = r_sq_df.groupby(keys, observed=True, sort=True).sum()
+        den_f = f_sq_s.groupby(keys, observed=True, sort=True).sum()
+        cnt = f_sq_s.groupby(keys, observed=True, sort=True).size()
+
+        with np.errstate(divide="ignore", invalid="ignore"):
+            denom = np.sqrt(den_r.mul(den_f, axis=0))
+            corr = num.div(denom)
+        corr = corr.where((cnt >= 2).to_numpy()[:, None] & (denom > 0.0))
+        corr.index = _normalize_group_index(corr.index)
+        return corr.reindex(out_index).astype(float)
+
+    out_cols: dict[object, pd.Series] = {}
+    for col in col_list:
+        r_s = ret_df[col]
+        valid = factor_s.notna() & r_s.notna()
+        if by_group:
+            valid = valid & copied["group"].notna()
+        pair = pd.DataFrame({"f": factor_s.where(valid), "r": r_s.where(valid)}, index=copied.index)
+        ranked = pair.groupby(keys, observed=True, sort=False).rank(method="average")
+        centered = ranked - ranked.groupby(keys, observed=True, sort=False).transform("mean")
+        fc = centered["f"].to_numpy(dtype=float)
+        rc = centered["r"].to_numpy(dtype=float)
+        stats_df = pd.DataFrame(
+            {"p": fc * rc, "fs": fc * fc, "rs": rc * rc, "v": valid.astype(int).to_numpy()},
+            index=copied.index,
+        )
+        agg = stats_df.groupby(keys, observed=True, sort=True).sum(min_count=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            denom = np.sqrt(agg["fs"] * agg["rs"])
+            c_series = agg["p"] / denom
+        c_series = c_series.where((agg["v"] >= 2) & (denom > 0.0))
+        c_series.index = _normalize_group_index(c_series.index)
+        out_cols[col] = c_series.reindex(out_index)
+    return pd.DataFrame(out_cols, index=out_index, columns=columns, dtype=float)
 
 
 def mean_information_coefficient(
