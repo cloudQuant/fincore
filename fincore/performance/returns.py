@@ -30,8 +30,10 @@ def twr(returns: pd.Series | np.ndarray) -> float:
     ``TWR = prod(1 + r_t) - 1``.  Returns are fractional (not percent).
     """
     r = np.asarray(returns, dtype=float)
-    r = r[~np.isnan(r)]
-    return float(np.prod(1.0 + r) - 1.0)
+    r = r[np.isfinite(r)]
+    with np.errstate(over="ignore", invalid="ignore"):
+        gross = float(np.prod(1.0 + r))
+    return gross - 1.0
 
 
 def _normalise_cashflow_polynomial(
