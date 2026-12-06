@@ -1383,6 +1383,7 @@ class _FingerprintStreamContext:
 
     __slots__ = (
         "_cache_bytes",
+        "_categorical_plans",
         "_datetime_plans",
         "_framed_parts",
         "_index_plans",
@@ -1404,9 +1405,17 @@ class _FingerprintStreamContext:
         self._cache_bytes = 0
         self._node_lengths: dict[int, tuple[object, int]] = {}
         self._pandas_plans: dict[int, tuple[object, Any]] = {}
+        self._categorical_plans: dict[int, tuple[object, Any]] = {}
         self._datetime_plans: dict[int, tuple[object, Any]] = {}
         self._index_plans: dict[int, tuple[object, Any]] = {}
         self._int_tuple_lengths: dict[int, tuple[object, int]] = {}
+
+    def categorical_plan(self, value: object) -> Any:
+        cached = self._categorical_plans.get(id(value))
+        return cached[1] if cached is not None and cached[0] is value else None
+
+    def remember_categorical_plan(self, value: object, plan: Any) -> None:
+        self._categorical_plans[id(value)] = (value, plan)
 
     def node_length(self, value: object) -> int | None:
         cached = self._node_lengths.get(id(value))
@@ -1587,10 +1596,16 @@ def _stream_dtype_is_plain(dtype: object) -> bool:
 def _stream_python_string_backing_array(
     values: object, dtype: object
 ) -> tuple[np.ndarray[Any, Any], np.dtype[Any]] | None:
-    if type(dtype) is pd.StringDtype and cast("pd.StringDtype", dtype).storage == "python":
-        backing = getattr(values, "_ndarray", None)
-        if type(backing) is np.ndarray and backing.dtype == np.dtype(object):
-            return backing, backing.dtype
+    if type(dtype) is pd.StringDtype:
+        storage = cast("pd.StringDtype", dtype).storage
+        if storage == "python":
+            backing = getattr(values, "_ndarray", None)
+            if type(backing) is np.ndarray and backing.dtype == np.dtype(object):
+                return backing, backing.dtype
+        elif hasattr(values, "__len__") and len(cast("Any", values)) <= _FINGERPRINT_OBJECT_STRING_CHUNK_ROWS:
+            converted = pd.Series(cast("Any", values), copy=False).astype(object)._values
+            if type(converted) is np.ndarray and converted.dtype == np.dtype(object):
+                return converted, converted.dtype
     return None
 
 
@@ -1601,6 +1616,16 @@ def _stream_series_values(value: pd.Series) -> tuple[Any, Any]:
         if type(values) is not pd.arrays.DatetimeArray:
             raise _FingerprintNotStreamable
         return values, dtype
+    if type(dtype) is pd.CategoricalDtype:
+        cat_values = value._values
+        if (
+            type(cat_values) is not pd.Categorical
+            or len(dtype.categories) > _FINGERPRINT_OBJECT_STRING_MAX_UNIQUES
+            or type(dtype.categories)
+            not in {pd.Index, pd.RangeIndex, pd.DatetimeIndex, pd.TimedeltaIndex, pd.CategoricalIndex}
+        ):
+            raise _FingerprintNotStreamable
+        return cat_values, dtype
     string_backing = _stream_python_string_backing_array(value._values, dtype)
     if string_backing is not None:
         return string_backing
@@ -1653,6 +1678,102 @@ def _stream_integer_decimal_width_sum(values: np.ndarray[Any, Any]) -> int:
         widths = _stream_integer_decimal_widths_chunk(chunk)
         width_sum += int(widths.sum(dtype=np.uint64))
     return width_sum
+
+
+def _stream_integer_decimal_matrix(
+    chunk: np.ndarray[Any, Any],
+    widths: np.ndarray[Any, Any],
+) -> np.ndarray[Any, Any]:
+    """Vectorized base-10 ASCII byte matrix matching ``%d`` without ``np.char.mod``."""
+
+    count = len(chunk)
+    if count == 0:
+        return np.empty((0, 20), dtype=np.uint8)
+    kind = chunk.dtype.kind
+    if kind == "u":
+        abs_u64 = chunk.astype(np.uint64, copy=False)
+        neg = np.zeros(count, dtype=bool)
+    else:
+        neg = chunk < 0
+        as_u64 = chunk.astype(np.uint64, copy=False)
+        abs_u64 = np.where(neg, np.uint64(0) - as_u64, as_u64)
+    digits = np.empty((count, 20), dtype=np.uint8)
+    rem = abs_u64.copy()
+    ten = np.uint64(10)
+    zero_ord = np.uint8(48)
+    for pos in range(19, -1, -1):
+        quot = rem // ten
+        digits[:, pos] = (rem - quot * ten).astype(np.uint8) + zero_ord
+        rem = quot
+    num_digits = widths - neg.astype(np.uint8)
+    out = np.zeros((count, 20), dtype=np.uint8)
+    col_idx = np.arange(20, dtype=np.int16)[None, :]
+    src_col = (20 - num_digits[:, None].astype(np.int16)) + col_idx - neg[:, None].astype(np.int16)
+    valid = (col_idx < widths[:, None]) & (~(neg[:, None] & (col_idx == 0)))
+    rows_idx = np.broadcast_to(np.arange(count)[:, None], (count, 20))
+    out[valid] = digits[rows_idx[valid], np.clip(src_col[valid], 0, 19)]
+    if kind == "i":
+        out[neg, 0] = ord("-")
+    return out
+
+
+def _stream_categorical_plan(
+    values: pd.Categorical,
+    dtype: pd.CategoricalDtype,
+    context: _FingerprintStreamContext,
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], int, int]:
+    cached = context.categorical_plan(values)
+    if cached is not None:
+        return cast("tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], int, int]", cached)
+    n_cats = len(dtype.categories)
+    cat_items = (
+        pd.Series(pd.Categorical.from_codes(np.arange(n_cats, dtype=np.int64), dtype=dtype)).astype(object).tolist()
+        if n_cats
+        else []
+    )
+    missing_item = (
+        pd.Series(pd.Categorical.from_codes(np.array([-1], dtype=np.int64), dtype=dtype)).astype(object).tolist()[0]
+    )
+    if not _stream_object_scalar_supported(missing_item) or any(
+        not _stream_object_scalar_supported(item) for item in cat_items
+    ):
+        raise _FingerprintNotStreamable
+    lut_frames = np.empty(n_cats + 1, dtype=object)
+    lut_lengths = np.empty(n_cats + 1, dtype=np.int64)
+    for lut_idx, item in enumerate((missing_item, *cat_items)):
+        encoded = context.scalar_bytes(item)
+        framed = context.framed_part(encoded)
+        if framed is None:
+            framed = len(encoded).to_bytes(8, "big") + encoded
+        if len(framed) > _FINGERPRINT_LEAF_BATCH_BYTES:
+            raise _FingerprintNotStreamable
+        lut_frames[lut_idx] = framed
+        lut_lengths[lut_idx] = len(framed)
+    codes = values.codes
+    total_length = 9
+    for start in range(0, len(codes), _FINGERPRINT_INTEGER_BATCH_ROWS):
+        chunk = codes[start : start + _FINGERPRINT_INTEGER_BATCH_ROWS]
+        counts = np.bincount(chunk.astype(np.intp) + 1, minlength=n_cats + 1)
+        total_length += int(np.dot(counts, lut_lengths))
+    max_frame = int(np.max(lut_lengths)) if len(lut_lengths) else 1
+    rows_per_batch = max(1, min(_FINGERPRINT_LEAF_BATCH_ENTRIES, _FINGERPRINT_LEAF_BATCH_BYTES // max_frame))
+    plan = (codes, lut_frames, total_length, rows_per_batch)
+    context.remember_categorical_plan(values, plan)
+    return plan
+
+
+def _stream_write_categorical_tuple(
+    codes: np.ndarray[Any, Any],
+    lut_frames: np.ndarray[Any, Any],
+    rows_per_batch: int,
+    writer: Any,
+) -> None:
+    writer.write((5).to_bytes(4, "big"))
+    writer.write(b"tuple")
+    for start in range(0, len(codes), rows_per_batch):
+        chunk = codes[start : start + rows_per_batch]
+        selected = np.take(lut_frames, chunk.astype(np.intp) + 1)
+        writer.write(b"".join(selected))
 
 
 def _stream_datetime_plan(
@@ -1995,9 +2116,30 @@ def _stream_write_integer_tuple(values: np.ndarray[Any, Any], writer: Any) -> No
     writer.write(b"tuple")
     for start in range(0, len(values), _FINGERPRINT_INTEGER_BATCH_ROWS):
         chunk = np.asarray(values[start : start + _FINGERPRINT_INTEGER_BATCH_ROWS])
+        if len(chunk) >= 64:
+            c_min = int(np.min(chunk))
+            c_max = int(np.max(chunk))
+            span = c_max - c_min
+            if span <= 4096 and len(chunk) >= span * 2:
+                lut = np.empty(span + 1, dtype=object)
+                int_prefix = b"\x00\x00\x00\x03int"
+                for idx, val in enumerate(range(c_min, c_max + 1)):
+                    dec = str(val).encode("ascii")
+                    w = len(dec)
+                    lut[idx] = (15 + w).to_bytes(8, "big") + int_prefix + w.to_bytes(8, "big") + dec
+                is_unsigned = chunk.dtype.kind == "u"
+                u_min = np.uint64(c_min) if is_unsigned else 0
+                for sub_start in range(0, len(chunk), _FINGERPRINT_LEAF_BATCH_ENTRIES):
+                    sub = chunk[sub_start : sub_start + _FINGERPRINT_LEAF_BATCH_ENTRIES]
+                    offsets = (
+                        (sub.astype(np.uint64, copy=False) - u_min).astype(np.intp)
+                        if is_unsigned
+                        else (sub.astype(np.int64, copy=False) - c_min).astype(np.intp)
+                    )
+                    writer.write(b"".join(np.take(lut, offsets)))
+                continue
         widths = _stream_integer_decimal_widths_chunk(chunk)
-        decimal_bytes = np.char.mod("%d", chunk).astype("S20", copy=False)
-        decimal_matrix = decimal_bytes.view(np.uint8).reshape(len(chunk), 20)
+        decimal_matrix = _stream_integer_decimal_matrix(chunk, widths)
         strides = 23 + widths.astype(np.int64)
         starts = np.empty(len(chunk), dtype=np.int64)
         starts[0] = 0
@@ -2099,8 +2241,7 @@ def _stream_write_datetime_tuple(
                 _stream_write_datetime_run_chunk(chunk, unit, timezone, writer)
                 continue
         widths = _stream_integer_decimal_widths_chunk(chunk)
-        decimal_bytes = np.char.mod("%d", chunk).astype("S20", copy=False)
-        decimal_matrix = decimal_bytes.view(np.uint8).reshape(len(chunk), 20)
+        decimal_matrix = _stream_integer_decimal_matrix(chunk, widths)
         nat = chunk == nat_value
         leaf_lengths = np.where(
             nat,
@@ -2156,6 +2297,8 @@ def _stream_write_datetime_tuple(
 
 def _stream_tuple_array_length(values: Any, dtype: Any, context: _FingerprintStreamContext) -> int:
     count = len(values)
+    if type(dtype) is pd.CategoricalDtype:
+        return _stream_categorical_plan(cast("pd.Categorical", values), dtype, context)[2]
     if dtype.kind == "f":
         return 9 + _FINGERPRINT_FLOAT_FRAME_BYTES * count
     if type(dtype) is pd.DatetimeTZDtype:
@@ -2204,6 +2347,10 @@ def _stream_write_float_tuple(values: np.ndarray[Any, Any], writer: Any) -> None
 
 
 def _stream_tuple_array(values: Any, dtype: Any, writer: Any, context: _FingerprintStreamContext) -> None:
+    if type(dtype) is pd.CategoricalDtype:
+        codes, lut_frames, _, rows_per_batch = _stream_categorical_plan(cast("pd.Categorical", values), dtype, context)
+        _stream_write_categorical_tuple(codes, lut_frames, rows_per_batch, writer)
+        return
     if dtype.kind == "f":
         _stream_write_float_tuple(cast("np.ndarray[Any, Any]", values), writer)
         return
@@ -2570,6 +2717,7 @@ def _stream_dataclass_field(value: object, name: str) -> object:
     value_type = type(value)
     standard_getattribute = value_type.__getattribute__ is object.__getattribute__
     frozen_model = value_type in {
+        FactorPortfolioInputs,
         globals().get("FactorGroupAnalysis"),
         globals().get("EventAnalysisModel"),
         globals().get("FactorAnalysisModel"),
