@@ -390,10 +390,17 @@ def _inclusive_business_days(peak: object, recovery: object) -> int:
         r_ts.microsecond,
         r_ts.nanosecond,
     ):
-        d0 = np.datetime64(p_ts.strftime("%Y-%m-%d"), "D")
-        d1 = np.datetime64(r_ts.strftime("%Y-%m-%d"), "D") + np.timedelta64(1, "D")
+        p_naive = p_ts.tz_localize(None) if p_ts.tzinfo is not None else p_ts
+        r_naive = r_ts.tz_localize(None) if r_ts.tzinfo is not None else r_ts
+        d0 = p_naive.asm8.astype("datetime64[D]")
+        d1 = r_naive.asm8.astype("datetime64[D]") + np.timedelta64(1, "D")
         return int(np.busday_count(d0, d1))
     return len(pd.date_range(p_ts, r_ts, freq="B"))
+
+
+def _ymd_str(value: object) -> str:
+    ts = pd.Timestamp(cast("pd.Timestamp", value))
+    return f"{ts.year:04d}-{ts.month:02d}-{ts.day:02d}"
 
 
 def gen_drawdown_table(returns: pd.Series, top: int = 10) -> pd.DataFrame:
@@ -423,14 +430,14 @@ def gen_drawdown_table(returns: pd.Series, top: int = 10) -> pd.DataFrame:
     durations: list[object] = [np.nan] * top
 
     for i, (peak, valley, recovery, p_orig, v_orig) in enumerate(dd_with_pos):
-        peak_strs[i] = pd.to_datetime(peak).strftime("%Y-%m-%d")
-        valley_strs[i] = pd.to_datetime(valley).strftime("%Y-%m-%d")
+        peak_strs[i] = _ymd_str(peak)
+        valley_strs[i] = _ymd_str(valley)
         if pd.isnull(recovery):
             durations[i] = np.nan
             rec_strs[i] = recovery
         else:
             durations[i] = _inclusive_business_days(peak, recovery)
-            rec_strs[i] = pd.to_datetime(recovery).strftime("%Y-%m-%d")
+            rec_strs[i] = _ymd_str(recovery)
 
         if unique_idx and p_orig >= 0:
             p_val = cum_arr[p_orig]
@@ -439,15 +446,16 @@ def gen_drawdown_table(returns: pd.Series, top: int = 10) -> pd.DataFrame:
         else:
             net_dd[i] = ((df_cum.loc[peak] - df_cum.loc[valley]) / df_cum.loc[peak]) * 100  # type: ignore[union-attr]
 
+    rng_idx = range(top)
     return pd.DataFrame(
         {
-            "Net drawdown in %": pd.Series(net_dd, index=range(top), dtype=object),
-            "Peak date": pd.to_datetime(pd.Series(peak_strs, index=range(top), dtype=object)),
-            "Valley date": pd.to_datetime(pd.Series(valley_strs, index=range(top), dtype=object)),
-            "Recovery date": pd.to_datetime(pd.Series(rec_strs, index=range(top), dtype=object)),
-            "Duration": pd.Series(durations, index=range(top), dtype=object),
+            "Net drawdown in %": pd.Series(net_dd, index=rng_idx, dtype=object),
+            "Peak date": pd.to_datetime(pd.Series(peak_strs, index=rng_idx, dtype=object), format="%Y-%m-%d"),
+            "Valley date": pd.to_datetime(pd.Series(valley_strs, index=rng_idx, dtype=object), format="%Y-%m-%d"),
+            "Recovery date": pd.to_datetime(pd.Series(rec_strs, index=rng_idx, dtype=object), format="%Y-%m-%d"),
+            "Duration": pd.Series(durations, index=rng_idx, dtype=object),
         },
-        index=list(range(top)),
+        index=list(rng_idx),
     )
 
 

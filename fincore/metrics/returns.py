@@ -226,32 +226,55 @@ def aggregate_returns(
     if convert_to == WEEKLY:
         if week_year == "calendar":
             iso = idx.isocalendar()
-            keys: list[np.ndarray] = [idx.year.to_numpy(dtype=np.int64), iso["week"].to_numpy(dtype=np.int64)]
+            k0 = idx.year.to_numpy(dtype=np.int64)
+            k1: np.ndarray | None = iso["week"].to_numpy(dtype=np.int64)
+            comp = k0 * 64 + k1
         elif week_year == "iso":
             iso = idx.isocalendar()
-            keys = [iso["year"].to_numpy(dtype=np.int64), iso["week"].to_numpy(dtype=np.int64)]
+            k0 = iso["year"].to_numpy(dtype=np.int64)
+            k1 = iso["week"].to_numpy(dtype=np.int64)
+            comp = k0 * 64 + k1
         else:
             raise ValueError("week_year must be 'calendar' or 'iso'")
     elif convert_to == MONTHLY:
-        keys = [idx.year.to_numpy(dtype=np.int64), idx.month.to_numpy(dtype=np.int64)]
+        k0 = idx.year.to_numpy(dtype=np.int64)
+        k1 = idx.month.to_numpy(dtype=np.int64)
+        comp = k0 * 16 + k1
     elif convert_to == QUARTERLY:
-        keys = [idx.year.to_numpy(dtype=np.int64), ((idx.month.to_numpy(dtype=np.int64) - 1) // 3) + 1]
+        k0 = idx.year.to_numpy(dtype=np.int64)
+        k1 = ((idx.month.to_numpy(dtype=np.int64) - 1) // 3) + 1
+        comp = k0 * 8 + k1
     elif convert_to == YEARLY:
-        keys = [idx.year.to_numpy(dtype=np.int64)]
+        k0 = idx.year.to_numpy(dtype=np.int64)
+        k1 = None
+        comp = k0
     else:
         raise ValueError(f"convert_to must be {WEEKLY}, {MONTHLY}, {QUARTERLY} or {YEARLY}")
 
     if len(returns) == 0:
+        keys = [k0] if k1 is None else [k0, k1]
         return returns.groupby(keys).apply(cumulate_returns)
 
     arr = returns.to_numpy(dtype=float, copy=False)
-    clean = np.where(np.isnan(arr), 0.0, arr)
-    if np.all(np.isfinite(clean)) and np.all(clean > -1.0):
-        log_s = pd.Series(np.log1p(clean), index=idx, name=returns.name)
-        grouped_sum = log_s.groupby(keys[0] if len(keys) == 1 else keys, sort=True).sum()
-        return cast("pd.Series", np.expm1(grouped_sum))
+    one_plus = np.where(np.isnan(arr), 1.0, arr + 1.0)
+    if len(comp) > 1 and not bool(np.all(comp[1:] >= comp[:-1])):
+        order = np.argsort(comp, kind="mergesort")
+        comp = comp[order]
+        one_plus = one_plus[order]
+        k0 = k0[order]
+        if k1 is not None:
+            k1 = k1[order]
 
-    return returns.groupby(keys[0] if len(keys) == 1 else keys, sort=True).apply(cumulate_returns)
+    starts = (
+        np.concatenate(([0], np.flatnonzero(comp[1:] != comp[:-1]) + 1))
+        if len(comp) > 1
+        else np.zeros(1, dtype=np.intp)
+    )
+    vals = np.multiply.reduceat(one_plus, starts) - 1.0
+    out_idx: pd.Index = (
+        pd.Index(k0[starts], dtype=np.int64) if k1 is None else pd.MultiIndex.from_arrays([k0[starts], k1[starts]])
+    )
+    return pd.Series(vals, index=out_idx, name=returns.name, dtype=float)
 
 
 def normalize(

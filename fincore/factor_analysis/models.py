@@ -1386,7 +1386,10 @@ class _FingerprintStreamContext:
         "_categorical_plans",
         "_datetime_plans",
         "_framed_parts",
+        "_index_bytes",
+        "_index_bytes_total",
         "_index_plans",
+        "_int_tuple_bytes",
         "_int_tuple_lengths",
         "_integers",
         "_node_lengths",
@@ -1408,7 +1411,28 @@ class _FingerprintStreamContext:
         self._categorical_plans: dict[int, tuple[object, Any]] = {}
         self._datetime_plans: dict[int, tuple[object, Any]] = {}
         self._index_plans: dict[int, tuple[object, Any]] = {}
+        self._index_bytes: dict[int, tuple[object, bytes]] = {}
+        self._int_tuple_bytes: dict[int, tuple[object, bytes]] = {}
+        self._index_bytes_total = 0
         self._int_tuple_lengths: dict[int, tuple[object, int]] = {}
+
+    def index_bytes(self, value: object) -> bytes | None:
+        cached = self._index_bytes.get(id(value))
+        return cached[1] if cached is not None and cached[0] is value else None
+
+    def remember_index_bytes(self, value: object, encoded: bytes) -> None:
+        if len(encoded) <= _FINGERPRINT_LEAF_BATCH_BYTES and self._index_bytes_total + len(encoded) <= 4 * 1024 * 1024:
+            self._index_bytes[id(value)] = (value, encoded)
+            self._index_bytes_total += len(encoded)
+
+    def int_tuple_bytes(self, value: object) -> bytes | None:
+        cached = self._int_tuple_bytes.get(id(value))
+        return cached[1] if cached is not None and cached[0] is value else None
+
+    def remember_int_tuple_bytes(self, value: object, encoded: bytes) -> None:
+        if len(encoded) <= _FINGERPRINT_LEAF_BATCH_BYTES and self._index_bytes_total + len(encoded) <= 4 * 1024 * 1024:
+            self._int_tuple_bytes[id(value)] = (value, encoded)
+            self._index_bytes_total += len(encoded)
 
     def categorical_plan(self, value: object) -> Any:
         cached = self._categorical_plans.get(id(value))
@@ -2791,7 +2815,38 @@ def _stream_emit_part_value(value: object, writer: Any, context: _FingerprintStr
     _stream_emit(value, writer, context)
 
 
+class _SmallBufferWriter:
+    __slots__ = ("parts",)
+
+    def __init__(self) -> None:
+        self.parts: list[bytes] = []
+
+    def write(self, data: bytes | bytearray | memoryview) -> None:
+        self.parts.append(bytes(data))
+
+
 def _stream_emit_index(index: pd.Index, writer: Any, context: _FingerprintStreamContext) -> None:
+    cached = context.index_bytes(index)
+    if cached is not None:
+        writer.write(cached)
+        return
+    known_len = context.node_length(index)
+    if (
+        known_len is not None
+        and known_len <= _FINGERPRINT_LEAF_BATCH_BYTES
+        and context._index_bytes_total + known_len <= 4 * 1024 * 1024
+    ):
+        buf = _SmallBufferWriter()
+        _stream_emit_index_uncached(index, buf, context)
+        encoded = b"".join(buf.parts)
+        context.remember_index_bytes(index, encoded)
+        for part in buf.parts:
+            writer.write(part)
+        return
+    _stream_emit_index_uncached(index, writer, context)
+
+
+def _stream_emit_index_uncached(index: pd.Index, writer: Any, context: _FingerprintStreamContext) -> None:
     index_type = type(index)
     if index_type is pd.MultiIndex:
         plan = context.index_plan(index)
@@ -2922,6 +2977,23 @@ def _stream_emit_index(index: pd.Index, writer: Any, context: _FingerprintStream
 
 def _stream_emit_int_tuple(values: Any, writer: Any, context: _FingerprintStreamContext) -> None:
     if type(values) is np.ndarray and values.dtype.kind in "iu":
+        cached = context.int_tuple_bytes(values)
+        if cached is not None:
+            writer.write(cached)
+            return
+        known_len = context.int_tuple_length(values)
+        if (
+            known_len is not None
+            and known_len <= _FINGERPRINT_LEAF_BATCH_BYTES
+            and context._index_bytes_total + known_len <= 4 * 1024 * 1024
+        ):
+            buf = _SmallBufferWriter()
+            _stream_write_integer_tuple(values, buf)
+            encoded = b"".join(buf.parts)
+            context.remember_int_tuple_bytes(values, encoded)
+            for part in buf.parts:
+                writer.write(part)
+            return
         _stream_write_integer_tuple(values, writer)
         return
     writer.write((5).to_bytes(4, "big"))
