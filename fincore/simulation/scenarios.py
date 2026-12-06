@@ -47,8 +47,8 @@ def stress_test(
         - 'max_drawdown': Maximum drawdown under stress
         - 'volatility': Volatility under stress
     """
-    arr = np.asarray(returns)
-    arr = arr[~np.isnan(arr)]
+    arr = np.asarray(returns, dtype=float)
+    arr = arr[np.isfinite(arr)]
 
     if len(arr) == 0:
         raise ValueError("Cannot stress test empty returns")
@@ -68,8 +68,9 @@ def stress_test(
         }
 
         for scenario in scenarios:
-            if scenario in predefined:
-                result[scenario] = predefined[scenario](arr)
+            if scenario not in predefined:
+                raise ValueError(f"Unknown scenario: {scenario!r}. Available: {list(predefined)}")
+            result[scenario] = predefined[scenario](arr)
 
     # Apply custom scenarios
     if custom_scenarios:
@@ -144,7 +145,7 @@ def _scenario_summary(stressed_returns: np.ndarray, scenario_name: str) -> dict:
     max_dd = np.min(drawdown)
 
     # Volatility
-    vol = float(np.std(stressed_returns, ddof=1) * np.sqrt(252))
+    vol = float(np.std(stressed_returns, ddof=1) * np.sqrt(252)) if len(stressed_returns) >= 2 else 0.0
 
     return {
         "scenario": scenario_name,

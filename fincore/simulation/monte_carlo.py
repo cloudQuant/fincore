@@ -84,6 +84,10 @@ class MonteCarlo:
         >>> result = mc.simulate(n_paths=10000, horizon=252)
         >>> print(f"95% VaR: {result.var(0.05):.2%}")
         """
+        if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or int(horizon) < 1:
+            raise ValueError("horizon must be a positive integer")
+        if isinstance(n_paths, bool) or not isinstance(n_paths, (int, np.integer)) or int(n_paths) < 1:
+            raise ValueError("n_paths must be a positive integer")
         rng = np.random.default_rng(seed) if seed is not None else None
 
         # Use explicit drift/volatility when provided; otherwise estimate.
@@ -191,6 +195,10 @@ class MonteCarlo:
         SimResult
             Simulated price paths.
         """
+        if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or int(horizon) < 1:
+            raise ValueError("horizon must be a positive integer")
+        if isinstance(n_paths, bool) or not isinstance(n_paths, (int, np.integer)) or int(n_paths) < 1:
+            raise ValueError("n_paths must be a positive integer")
         rng = np.random.default_rng(seed) if seed is not None else None
 
         # Estimate parameters if not provided (annualized).
@@ -276,6 +284,10 @@ class MonteCarlo:
         SimResult
             Simulation result.
         """
+        if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or int(horizon) < 1:
+            raise ValueError("horizon must be a positive integer")
+        if isinstance(n_paths, bool) or not isinstance(n_paths, (int, np.integer)) or int(n_paths) < 1:
+            raise ValueError("n_paths must be a positive integer")
         rng = np.random.default_rng(seed) if seed is not None else None
 
         # mu/sigma are annualized; geometric_brownian_motion applies dt scaling.

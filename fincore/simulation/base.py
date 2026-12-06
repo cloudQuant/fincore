@@ -32,11 +32,11 @@ def validate_returns(returns: pd.Series | np.ndarray) -> np.ndarray:
     ValueError
         If returns contain NaN or are empty.
     """
-    arr = np.asarray(returns)
+    arr = np.asarray(returns, dtype=float)
     if arr.size == 0:
         raise ValueError("Returns cannot be empty")
-    if np.any(np.isnan(arr)):
-        raise ValueError("Returns cannot contain NaN values")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("Returns cannot contain NaN or infinite values")
     return arr
 
 
@@ -88,10 +88,11 @@ def compute_statistics(
         - percentiles: Selected percentiles [1, 5, 25, 50, 75, 95, 99]
     """
     terminal_values = paths[:, -1] if paths.ndim > 1 else paths
+    std_val = float(np.std(terminal_values, ddof=1)) if len(terminal_values) >= 2 else 0.0
 
     return {
         "mean": float(np.mean(terminal_values)),
-        "std": float(np.std(terminal_values, ddof=1)),
+        "std": std_val,
         "median": float(np.median(terminal_values)),
         "percentiles": {
             1: float(np.percentile(terminal_values, 1)),
@@ -126,19 +127,21 @@ def estimate_parameters(
         drift : Annualized drift rate (mu)
         volatility : Annualized volatility (sigma)
     """
-    # Remove any NaN values
-    clean_returns = returns[~np.isnan(returns)]
+    arr = np.asarray(returns, dtype=float)
+    clean_returns = arr[np.isfinite(arr)]
 
     if len(clean_returns) == 0:
         raise ValueError("No valid returns for parameter estimation")
+    if isinstance(frequency, bool) or not np.isfinite(frequency) or frequency <= 0:
+        raise ValueError("frequency must be a positive finite number")
 
     # Daily statistics
     daily_mean = float(np.mean(clean_returns))
-    daily_std = float(np.std(clean_returns, ddof=1))
+    daily_std = float(np.std(clean_returns, ddof=1)) if len(clean_returns) >= 2 else 0.0
 
     # Annualize
-    drift = daily_mean * frequency
-    volatility = daily_std * np.sqrt(frequency)
+    drift = float(daily_mean * frequency)
+    volatility = float(daily_std * np.sqrt(frequency))
 
     return drift, volatility
 

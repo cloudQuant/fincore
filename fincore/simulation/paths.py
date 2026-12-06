@@ -73,12 +73,28 @@ def geometric_brownian_motion(
     np.ndarray, shape (n_paths, n_steps) or (2*n_paths, n_steps)
         Simulated price paths.
     """
+    if not np.isfinite(S0) or S0 <= 0:
+        raise ValueError("S0 must be a positive finite number")
+    if not np.isfinite(mu):
+        raise ValueError("mu must be finite")
+    if not np.isfinite(sigma) or sigma < 0:
+        raise ValueError("sigma must be a non-negative finite number")
+    if not np.isfinite(T) or T <= 0:
+        raise ValueError("T must be a positive finite number")
+    if not np.isfinite(dt) or dt <= 0:
+        raise ValueError("dt must be a positive finite number")
+    if isinstance(n_paths, bool) or not isinstance(n_paths, (int, np.integer)) or int(n_paths) < 1:
+        raise ValueError("n_paths must be a positive integer")
+    n_paths = int(n_paths)
+
     if seed is not None:
         rng = np.random.default_rng(seed)
     elif rng is None:
         rng = np.random.default_rng()
 
     n_steps = int(T / dt)
+    if n_steps < 1:
+        raise ValueError("T / dt must produce at least 1 simulation step")
 
     # Pre-compute constants
     drift = (mu - 0.5 * sigma**2) * dt
@@ -135,9 +151,13 @@ def gbm_from_returns(
     elif rng is None:
         rng = np.random.default_rng()
 
+    if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or int(horizon) < 1:
+        raise ValueError("horizon must be a positive integer")
+    horizon = int(horizon)
+
     # Convert to numpy array and clean
-    ret_arr = np.asarray(returns)
-    ret_arr = ret_arr[~np.isnan(ret_arr)]
+    ret_arr = np.asarray(returns, dtype=float)
+    ret_arr = ret_arr[np.isfinite(ret_arr)]
 
     if len(ret_arr) == 0:
         raise ValueError("No valid returns for simulation")
@@ -216,6 +236,13 @@ def latin_hypercube_sampling(
     np.ndarray, shape (n_samples, n_dimensions)
         LHS samples in [0, 1].
     """
+    if isinstance(n_samples, bool) or not isinstance(n_samples, (int, np.integer)) or int(n_samples) < 1:
+        raise ValueError("n_samples must be a positive integer")
+    if isinstance(n_dimensions, bool) or not isinstance(n_dimensions, (int, np.integer)) or int(n_dimensions) < 1:
+        raise ValueError("n_dimensions must be a positive integer")
+    n_samples = int(n_samples)
+    n_dimensions = int(n_dimensions)
+
     if seed is not None:
         rng = np.random.default_rng(seed)
     elif rng is None:
