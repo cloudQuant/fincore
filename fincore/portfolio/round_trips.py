@@ -154,50 +154,84 @@ def groupby_consecutive(txn, max_delta=_DEFAULT_MAX_DELTA):
     """
     import warnings
 
-    import numpy as np
-
-    def vwap(transaction):
-        """Calculate volume-weighted average price for a transaction.
-
-        Parameters
-        ----------
-        transaction : pd.DataFrame
-            Transaction data with 'amount' and 'price' columns.
-
-        Returns
-        -------
-        float
-            Volume-weighted average price.
-        """
-        if transaction.amount.sum() == 0:
-            warnings.warn("Zero transacted shares, setting vwap to nan.", stacklevel=3)
-            return np.nan
-        return (transaction.amount * transaction.price).sum() / transaction.amount.sum()
-
     if txn.empty:
         empty_idx = pd.DatetimeIndex([], name="dt", tz=getattr(txn.index, "tz", None))
         return pd.DataFrame(columns=["amount", "symbol", "price"], index=empty_idx)
 
-    out = []
-    for _sym, t in txn.groupby("symbol"):
-        t = t.sort_index().copy()
-        t.index.name = "dt"
-        t.index = pd.to_datetime(t.index)
-        t = t.reset_index()
+    valid_sym = txn["symbol"].notna()
+    work = txn if bool(valid_sym.all()) else txn.loc[valid_sym]
+    if work.empty:
+        empty_idx = pd.DatetimeIndex([], name="dt", tz=getattr(txn.index, "tz", None))
+        return pd.DataFrame(columns=["amount", "symbol", "price"], index=empty_idx)
 
-        t["order_sign"] = np.sign(t.amount)
-        t["block_dir"] = (t.order_sign.shift(1) != t.order_sign).astype(int).cumsum()
-        t["block_time"] = ((t.dt - t.dt.shift(1)) > max_delta).astype(int).cumsum()
-        grouped_price = t.groupby(["block_dir", "block_time"])[["amount", "price"]].apply(vwap)
-        grouped_price.name = "price"
-        grouped_rest = t.groupby(["block_dir", "block_time"]).agg({"amount": "sum", "symbol": "first", "dt": "first"})
+    if work.index.is_monotonic_increasing:
+        sym_codes, _ = pd.factorize(work["symbol"], sort=True)
+        order = np.argsort(sym_codes, kind="mergesort")
+        work_sorted = work.iloc[order]
+        sorted_sym_codes = sym_codes[order]
+        same_sym = np.empty(len(work_sorted), dtype=bool)
+        same_sym[0] = False
+        same_sym[1:] = sorted_sym_codes[1:] == sorted_sym_codes[:-1]
+    else:
+        parts = [t.sort_index() for _, t in work.groupby("symbol", sort=True)]
+        work_sorted = pd.concat(parts)
+        sym_codes, _ = pd.factorize(work_sorted["symbol"], sort=False)
+        same_sym = np.empty(len(work_sorted), dtype=bool)
+        same_sym[0] = False
+        same_sym[1:] = sym_codes[1:] == sym_codes[:-1]
 
-        grouped = grouped_rest.join(grouped_price)
+    dt_idx = pd.to_datetime(work_sorted.index)
+    dt_ser = pd.Series(dt_idx)
+    time_break = ((dt_ser - dt_ser.shift(1)) > max_delta).to_numpy(dtype=bool)
 
-        out.append(grouped)
+    amt_col = work_sorted["amount"]
+    price_f = work_sorted["price"].to_numpy(dtype=np.float64, copy=False)
 
-    out = pd.concat(out)
-    return out.set_index("dt")
+    if amt_col.dtype.kind in ("i", "u"):
+        amt_i = amt_col.to_numpy(copy=False)
+        amt_f = amt_i.astype(np.float64)
+        order_sign = np.sign(amt_i)
+        dir_break = np.empty(len(work_sorted), dtype=bool)
+        dir_break[0] = True
+        dir_break[1:] = order_sign[1:] != order_sign[:-1]
+        new_block = (~same_sym) | dir_break | time_break
+        starts = np.flatnonzero(new_block)
+        amt_sum = np.add.reduceat(amt_i, starts)
+        amt_sum_f = amt_sum.astype(np.float64)
+    else:
+        amt_f = amt_col.to_numpy(dtype=np.float64, copy=False)
+        order_sign = np.sign(amt_f)
+        dir_break = np.empty(len(work_sorted), dtype=bool)
+        dir_break[0] = True
+        dir_break[1:] = order_sign[1:] != order_sign[:-1]
+        new_block = (~same_sym) | dir_break | time_break
+        starts = np.flatnonzero(new_block)
+        amt_clean = np.where(np.isnan(amt_f), 0.0, amt_f)
+        amt_sum = np.add.reduceat(amt_clean, starts)
+        amt_sum_f = amt_sum
+
+    notional = amt_f * price_f
+    if np.isnan(notional).any():
+        notional = np.where(np.isnan(notional), 0.0, notional)
+    notional_sum = np.add.reduceat(notional, starts)
+
+    zero_mask = amt_sum_f == 0.0
+    n_zero = int(np.count_nonzero(zero_mask))
+    for _ in range(n_zero):
+        warnings.warn("Zero transacted shares, setting vwap to nan.", stacklevel=2)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        vwap_vals = np.where(zero_mask, np.nan, notional_sum / amt_sum_f)
+
+    out_idx = pd.DatetimeIndex(dt_idx[starts], name="dt")
+    return pd.DataFrame(
+        {
+            "amount": amt_sum,
+            "symbol": work_sorted["symbol"].iloc[starts].array,
+            "price": vwap_vals,
+        },
+        index=out_idx,
+    )
 
 
 def extract_round_trips(transactions, portfolio_value=None):
