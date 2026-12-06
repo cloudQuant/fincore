@@ -55,47 +55,51 @@ class StyleResult:
     @property
     def style_summary(self) -> dict[str, float]:
         """Get summary of style returns."""
-        summary = {}
-
-        # Handle both Series and DataFrame for returns_by_style
         if isinstance(self.returns_by_style, pd.Series):
-            # Series: index contains styles
-            for style in self.returns_by_style.index:
-                summary[style] = float(self.returns_by_style[style])
-        else:
-            # DataFrame: either 'style' column or index contains styles
-            if "style" in self.returns_by_style.columns:
-                # Style is a column
-                for _, row in self.returns_by_style.iterrows():
-                    summary[row["style"]] = float(row["return"])
-            else:
-                # Index contains styles
-                for style in self.returns_by_style.index:
-                    val = self.returns_by_style.loc[style]
-                    # Normalize common pandas selection outcomes:
-                    # - Series (unique index label): row of columns
-                    # - DataFrame (duplicate index label): multiple rows
-                    # - scalar (rare): already a value
-                    if isinstance(val, pd.DataFrame):
-                        if val.empty:
-                            scalar = 0.0
-                        elif "return" in val.columns:
-                            scalar = val["return"].iloc[0]
-                        else:
-                            # Cell is expected to be numeric; the final float()
-                            # conversion below handles the actual value.
-                            scalar = cast("float", val.iloc[0, 0])
-                    elif isinstance(val, pd.Series):
-                        if len(val) == 0:
-                            scalar = 0.0
-                        elif "return" in val.index:
-                            scalar = val["return"]
-                        else:
-                            scalar = val.iloc[0]
-                    else:
-                        scalar = val
+            return {str(style): float(val) for style, val in self.returns_by_style.items()}
 
-                    summary[style] = float(scalar)
+        if "style" in self.returns_by_style.columns:
+            return {
+                style: float(ret)
+                for style, ret in zip(
+                    self.returns_by_style["style"].tolist(),
+                    self.returns_by_style["return"].to_numpy(dtype=float, copy=False).tolist(),
+                    strict=False,
+                )
+            }
+
+        if (
+            type(self.returns_by_style) is pd.DataFrame
+            and not self.returns_by_style.index.has_duplicates
+            and not self.returns_by_style.empty
+        ):
+            if "return" in self.returns_by_style.columns:
+                col_s = self.returns_by_style["return"]
+                return dict(zip(col_s.index.tolist(), col_s.to_numpy(dtype=float, copy=False).tolist(), strict=False))
+            if self.returns_by_style.shape[1] > 0:
+                col_s = self.returns_by_style.iloc[:, 0]
+                return dict(zip(col_s.index.tolist(), col_s.to_numpy(dtype=float, copy=False).tolist(), strict=False))
+
+        summary: dict[str, float] = {}
+        for style in self.returns_by_style.index:
+            val = self.returns_by_style.loc[style]
+            if isinstance(val, pd.DataFrame):
+                if val.empty:
+                    scalar: float = 0.0
+                elif "return" in val.columns:
+                    scalar = float(val["return"].iloc[0])
+                else:
+                    scalar = float(cast("float", val.iloc[0, 0]))
+            elif isinstance(val, pd.Series):
+                if len(val) == 0:
+                    scalar = 0.0
+                elif "return" in val.index:
+                    scalar = float(val["return"])
+                else:
+                    scalar = float(val.iloc[0])
+            else:
+                scalar = float(val)
+            summary[style] = float(scalar)
 
         return summary
 
@@ -164,8 +168,6 @@ def style_analysis(
     if size_quantiles is None:
         size_quantiles = [0.5, 0.5]
 
-    _n_periods, n_assets = returns.shape
-
     # exposures_data maps style_name -> {asset -> weight}
     exposures_data: dict[str, dict[Hashable, float]] = {}
     assets = list(returns.columns)
@@ -225,21 +227,22 @@ def style_analysis(
     # Build exposures DataFrame
     all_exposures = pd.DataFrame.from_dict(exposures_data, orient="columns").reindex(index=assets).fillna(0.0)
 
-    # Calculate returns by style
-    returns_by_style = {}
-
-    for style in all_exposures.columns:
-        weights = all_exposures[style].reindex(assets).fillna(0.0).astype(float)
-        total = float(weights.sum())
-        if total <= 0:
-            returns_by_style[style] = np.nan
-            continue
-        weights = weights / total
-        returns_by_style[style] = float((returns.mul(weights, axis=1)).sum(axis=1).mean())
+    # Calculate returns by style via single matrix multiplication
+    w_mat = all_exposures.reindex(index=assets, fill_value=0.0).to_numpy(dtype=float, copy=True)
+    w_mat = np.where(np.isnan(w_mat), 0.0, w_mat)
+    totals = w_mat.sum(axis=0)
+    pos_totals = totals > 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w_norm = np.where(pos_totals[None, :], w_mat / totals[None, :], 0.0)
+    r_clean = np.nan_to_num(returns.to_numpy(dtype=float, copy=False), nan=0.0)
+    style_means = (r_clean @ w_norm).mean(axis=0)
+    returns_by_style = {
+        style: (float(style_means[idx]) if pos_totals[idx] else np.nan)
+        for idx, style in enumerate(all_exposures.columns)
+    }
 
     # Overall portfolio returns (equal-weighted)
-    equal_weights = pd.Series(np.ones(n_assets) / n_assets, index=returns.columns)
-    overall_returns = returns.mul(equal_weights, axis=1).sum(axis=1)
+    overall_returns = pd.Series(r_clean.mean(axis=1), index=returns.index)
 
     # Convert returns_by_style dict to DataFrame
     returns_by_style_df = pd.DataFrame(list(returns_by_style.items()), columns=["style", "return"])
@@ -414,36 +417,62 @@ def calculate_style_tilts(
 
     matrix = np.zeros((n_out, len(col_order)), dtype=float)
     n_a = len(assets)
-    for row_idx, t in enumerate(range(effective_window, n_periods)):
-        hist_returns = returns.iloc[:t]
 
-        latest_returns = hist_returns.iloc[-1]
-        size_ranks = latest_returns.rank(ascending=True).to_numpy(dtype=float)
+    size_ranks_2d = (
+        returns.iloc[effective_window - 1 : n_periods - 1].rank(axis=1, ascending=True).to_numpy(dtype=float)
+    )
 
-        mom_returns = hist_returns.tail(window)
-        cum_returns_s = (1 + mom_returns).prod() - 1
-        cum_vals = cum_returns_s.to_numpy(dtype=float)
-        value_ranks = cum_returns_s.rank(ascending=True).to_numpy(dtype=float)
+    r_arr = returns.to_numpy(dtype=float, copy=False)
+    nan_mask = np.isnan(r_arr)
+    one_plus = np.where(nan_mask, 1.0, 1.0 + r_arr)
+    t_arr = np.arange(effective_window, n_periods)
+    if window > 0 and np.all(np.isfinite(one_plus)) and np.all(one_plus > 0.0):
+        log_op = np.where(nan_mask, 0.0, np.log1p(np.where(nan_mask, 0.0, r_arr)))
+        csum = np.vstack((np.zeros((1, n_a), dtype=float), np.cumsum(log_op, axis=0)))
+        s_arr = np.maximum(0, t_arr - window)
+        cum_vals_2d = np.expm1(csum[t_arr] - csum[s_arr])
+        near_zero = np.any(np.abs(cum_vals_2d) <= 1e-11, axis=1)
+        if n_a >= 2:
+            sorted_cum = np.sort(cum_vals_2d, axis=1)
+            near_tie = np.any(np.diff(sorted_cum, axis=1) <= 1e-11, axis=1)
+            fix_rows = np.flatnonzero(near_zero | near_tie)
+        else:
+            fix_rows = np.flatnonzero(near_zero)
+        for fix_i in fix_rows:
+            f_idx = int(fix_i)
+            ti = int(t_arr[f_idx])
+            si = max(0, ti - window)
+            cum_vals_2d[f_idx] = np.prod(one_plus[si:ti], axis=0) - 1.0
+    else:
+        cum_vals_2d = np.empty((n_out, n_a), dtype=float)
+        for idx_i, ti_val in enumerate(t_arr):
+            mom_slice = returns.iloc[: int(ti_val)].tail(window)
+            cum_vals_2d[idx_i] = ((1.0 + mom_slice).prod() - 1.0).to_numpy(dtype=float)
 
-        vol_std_s = hist_returns.tail(60).std()
-        vol_vals = vol_std_s.to_numpy(dtype=float)
-        vol_median = float(vol_std_s.median())
+    value_ranks_2d = pd.DataFrame(cum_vals_2d).rank(axis=1, ascending=True).to_numpy(dtype=float)
 
-        for j in range(n_a):
-            matrix[row_idx, 2 * j] = 1.0 if size_ranks[j] <= n_assets / 3 else 0.0
-            matrix[row_idx, 2 * j + 1] = 1.0 if size_ranks[j] > 2 * n_assets / 3 else 0.0
+    vol_std_df = returns.rolling(window=60, min_periods=2).std().iloc[effective_window - 1 : n_periods - 1]
+    vol_vals_2d = vol_std_df.to_numpy(dtype=float, copy=True)
+    with np.errstate(invalid="ignore"):
+        vol_medians = vol_std_df.median(axis=1).to_numpy(dtype=float, copy=True)[:, None]
+        n_valid_vol = np.isfinite(vol_vals_2d).sum(axis=1)
+        near_med = np.sum(np.abs(vol_vals_2d - vol_medians) <= 1e-11, axis=1) > (n_valid_vol % 2)
+    for med_i in np.flatnonzero(near_med):
+        m_idx = int(med_i)
+        ti = int(t_arr[m_idx])
+        s_std = returns.iloc[max(0, ti - 60) : ti].std()
+        vol_vals_2d[m_idx] = s_std.to_numpy(dtype=float)
+        vol_medians[m_idx, 0] = float(s_std.median())
 
-            base_mom = 2 * n_a + 2 * j
-            matrix[row_idx, base_mom] = 1.0 if cum_vals[j] > 0 else 0.0
-            matrix[row_idx, base_mom + 1] = 1.0 if cum_vals[j] <= 0 else 0.0
-
-            base_val = 4 * n_a + 2 * j
-            matrix[row_idx, base_val] = 1.0 if value_ranks[j] <= n_assets / 2 else 0.0
-            matrix[row_idx, base_val + 1] = 1.0 if value_ranks[j] > n_assets / 2 else 0.0
-
-            base_vol = 6 * n_a + 2 * j
-            matrix[row_idx, base_vol] = 1.0 if vol_vals[j] >= vol_median else 0.0
-            matrix[row_idx, base_vol + 1] = 1.0 if vol_vals[j] < vol_median else 0.0
+    with np.errstate(invalid="ignore"):
+        matrix[:, 0 : 2 * n_a : 2] = (size_ranks_2d <= n_assets / 3).astype(float)
+        matrix[:, 1 : 2 * n_a : 2] = (size_ranks_2d > 2 * n_assets / 3).astype(float)
+        matrix[:, 2 * n_a : 4 * n_a : 2] = (cum_vals_2d > 0).astype(float)
+        matrix[:, 2 * n_a + 1 : 4 * n_a : 2] = (cum_vals_2d <= 0).astype(float)
+        matrix[:, 4 * n_a : 6 * n_a : 2] = (value_ranks_2d <= n_assets / 2).astype(float)
+        matrix[:, 4 * n_a + 1 : 6 * n_a : 2] = (value_ranks_2d > n_assets / 2).astype(float)
+        matrix[:, 6 * n_a : 8 * n_a : 2] = (vol_vals_2d >= vol_medians).astype(float)
+        matrix[:, 6 * n_a + 1 : 8 * n_a : 2] = (vol_vals_2d < vol_medians).astype(float)
 
     return pd.DataFrame(matrix, index=returns.index[effective_window:], columns=col_order)
 
@@ -588,32 +617,20 @@ def analyze_performance_by_style(
         return pd.DataFrame()
 
     # style_exposures is (N assets x S styles) — static exposures
-    # We compute weighted return per style per period
-    style_weights: dict[str, pd.Series] = {}
-    for style in style_exposures.columns:
-        w = style_exposures[style].reindex(returns.columns, fill_value=0.0).astype(float)
-        total = float(w.sum())
-        if total > 0:
-            w = w / total
-        style_weights[style] = w
-
-    results = []
-    for t in range(len(returns)):
-        t_returns = returns.iloc[t]
-        row_data: dict[str, int | float] = {"Period": int(t)}
-
-        for style in style_exposures.columns:
-            w = style_weights[style]
-            total = float(w.sum())
-            if total <= 0:
-                row_data[f"{style}_return"] = 0.0
-            else:
-                row_data[f"{style}_return"] = float((t_returns * w).sum())
-
-        results.append(row_data)
-
-    # returns is guaranteed non-empty above, so results is also non-empty here.
-    return pd.DataFrame(results).set_index("Period")
+    w_mat = style_exposures.reindex(index=returns.columns, fill_value=0.0).to_numpy(dtype=float, copy=True)
+    w_mat = np.where(np.isnan(w_mat), 0.0, w_mat)
+    totals = w_mat.sum(axis=0)
+    pos_totals = totals > 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w_norm = np.where(pos_totals[None, :], w_mat / totals[None, :], 0.0)
+    r_mat = np.nan_to_num(returns.to_numpy(dtype=float, copy=False), nan=0.0)
+    perf_mat = r_mat @ w_norm
+    col_names = [f"{style}_return" for style in style_exposures.columns]
+    return pd.DataFrame(
+        perf_mat,
+        index=pd.Index(np.arange(len(returns), dtype=np.int64), name="Period"),
+        columns=col_names,
+    )
 
 
 class StyleFactorProvider(Protocol):

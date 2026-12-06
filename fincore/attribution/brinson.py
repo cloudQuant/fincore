@@ -155,24 +155,26 @@ def brinson_results(
     elif len(periods) != n_periods:
         raise ValueError(f"periods length ({len(periods)}) must match number of periods ({n_periods}).")
 
-    results = []
+    diff_w = wp - wb
+    diff_r = rp - rb
+    portfolio_ret = np.sum(wp * rp, axis=1)
+    benchmark_ret = np.sum(wb * rb, axis=1)
+    allocation = np.sum(diff_w * rb, axis=1)
+    selection = np.sum(wb * diff_r, axis=1)
+    interaction = np.sum(diff_w * diff_r, axis=1)
+    total = allocation + selection + interaction
 
-    for t in range(n_periods):
-        attr = brinson_attribution(rp[t], rb[t], wp[t], wb[t])
-
-        results.append(
-            {
-                "period": periods[t],
-                "allocation": attr["allocation"],
-                "selection": attr["selection"],
-                "interaction": attr["interaction"],
-                "total": attr["total"],
-                "portfolio_return": attr["portfolio_return"],
-                "benchmark_return": attr["benchmark_return"],
-            }
-        )
-
-    return pd.DataFrame(results)
+    return pd.DataFrame(
+        {
+            "period": list(periods),
+            "allocation": allocation,
+            "selection": selection,
+            "interaction": interaction,
+            "total": total,
+            "portfolio_return": portfolio_ret,
+            "benchmark_return": benchmark_ret,
+        }
+    )
 
 
 def _carino_k(rp: float, rb: float) -> float:
@@ -261,15 +263,11 @@ def brinson_cumulative(
     _validate_carino_period_returns(portfolio_period, label="portfolio and benchmark period returns")
     _validate_carino_period_returns(benchmark_period, label="portfolio and benchmark period returns")
 
-    n_periods = rp.shape[0]
-    allocation = np.empty(n_periods)
-    selection = np.empty(n_periods)
-    interaction = np.empty(n_periods)
-    for t in range(n_periods):
-        attr = brinson_attribution(rp[t], rb[t], wp[t], wb[t])
-        allocation[t] = float(attr["allocation"])
-        selection[t] = float(attr["selection"])
-        interaction[t] = float(attr["interaction"])
+    diff_w = wp - wb
+    diff_r = rp - rb
+    allocation = np.sum(diff_w * rb, axis=1)
+    selection = np.sum(wb * diff_r, axis=1)
+    interaction = np.sum(diff_w * diff_r, axis=1)
 
     portfolio_cum = float(np.prod(1.0 + portfolio_period) - 1.0)
     benchmark_cum = float(np.prod(1.0 + benchmark_period) - 1.0)
@@ -277,7 +275,13 @@ def brinson_cumulative(
         np.array([portfolio_cum, benchmark_cum]), label="cumulative portfolio and benchmark returns"
     )
 
-    k = np.array([_carino_k(a, b) for a, b in zip(portfolio_period, benchmark_period, strict=True)])
+    same_period = portfolio_period == benchmark_period
+    safe_diff = np.where(same_period, 1.0, portfolio_period - benchmark_period)
+    k = np.where(
+        same_period,
+        1.0 / (1.0 + portfolio_period),
+        np.log1p(safe_diff / (1.0 + benchmark_period)) / safe_diff,
+    )
     global_k = _carino_k(portfolio_cum, benchmark_cum)
     linked_scale = k / global_k
     alloc_cum = float(np.sum(linked_scale * allocation))
@@ -368,50 +372,28 @@ class BrinsonAttribution:
             if weights is not None:
                 weights = self._align_frame(weights, returns, label="weights")
 
-        # Use equal weights if not provided
-        if weights is None:
-            n = returns.shape[1]
-            weights_array = np.ones(n) / n
-            weights = pd.DataFrame(
-                np.tile(weights_array, (returns.shape[0], 1)),
-                columns=returns.columns,
-                index=returns.index,
-            )
+        rp = returns.to_numpy(dtype=float, copy=False)
+        rb = rp if benchmark_returns is None else benchmark_returns.to_numpy(dtype=float, copy=False)
+        n_cols = rp.shape[1]
+        wb_scalar = 1.0 / n_cols
+        wp: np.ndarray | float = wb_scalar if weights is None else weights.to_numpy(dtype=float, copy=False)
 
-        if benchmark_returns is None:
-            benchmark_returns = returns
+        diff_w = wp - wb_scalar
+        diff_r = rp - rb
+        allocation = np.sum(diff_w * rb, axis=1)
+        selection = np.sum(wb_scalar * diff_r, axis=1)
+        interaction = np.sum(diff_w * diff_r, axis=1)
+        total = allocation + selection + interaction
 
-        # Equal-weight benchmark weights unless explicitly supported in the future.
-        n_bench = returns.shape[1]
-        bench_weights = np.ones(n_bench) / n_bench
-        benchmark_weights = pd.DataFrame(
-            np.tile(bench_weights, (returns.shape[0], 1)),
-            columns=returns.columns,
-            index=returns.index,
+        return pd.DataFrame(
+            {
+                "period": np.arange(rp.shape[0], dtype=np.int64),
+                "allocation": allocation,
+                "selection": selection,
+                "interaction": interaction,
+                "total": total,
+            }
         )
-
-        # Calculate attribution for each period
-        results = []
-
-        for t in range(returns.shape[0]):
-            attr = brinson_attribution(
-                returns.iloc[t].to_numpy(dtype=float),
-                benchmark_returns.iloc[t].to_numpy(dtype=float),
-                weights.iloc[t].to_numpy(dtype=float),
-                benchmark_weights.iloc[t].to_numpy(dtype=float),
-            )
-
-            results.append(
-                {
-                    "period": t,
-                    "allocation": attr["allocation"],
-                    "selection": attr["selection"],
-                    "interaction": attr["interaction"],
-                    "total": attr["total"],
-                }
-            )
-
-        return pd.DataFrame(results)
 
     @staticmethod
     def _align_frame_index(df: pd.DataFrame, target_index: pd.Index, *, label: str) -> pd.DataFrame:
@@ -443,20 +425,31 @@ class BrinsonAttribution:
         if agg not in {"sum", "mean"}:
             raise ValueError("agg must be 'sum' or 'mean'.")
 
-        sector_series: list[pd.Series] = []
+        col_pos = {col: idx for idx, col in enumerate(df.columns)}
         sector_names: list[str] = []
+        sector_indices: list[list[int]] = []
 
         for sector, assets in self.sector_mapping.items():
             if not assets:
                 raise ValueError(f"Sector '{sector}' must map to at least one asset.")
-            missing = [asset for asset in assets if asset not in df.columns]
+            missing = [asset for asset in assets if asset not in col_pos]
             if missing:
                 raise ValueError(f"Sector '{sector}' references assets not in DataFrame: {missing}")
-            sector_df = df[assets]
-            sector_s = sector_df.sum(axis=1) if agg == "sum" else sector_df.mean(axis=1)
-            sector_series.append(sector_s)
             sector_names.append(sector)
+            sector_indices.append([col_pos[asset] for asset in assets])
 
+        arr = df.to_numpy(dtype=float, copy=False)
+        if np.isfinite(arr).all():
+            proj = np.zeros((arr.shape[1], len(sector_names)), dtype=float)
+            for s_idx, idxs in enumerate(sector_indices):
+                scale = 1.0 if agg == "sum" else (1.0 / len(idxs))
+                np.add.at(proj[:, s_idx], idxs, scale)
+            return pd.DataFrame(arr @ proj, index=df.index, columns=sector_names)
+
+        sector_series = [
+            (df[assets].sum(axis=1) if agg == "sum" else df[assets].mean(axis=1))
+            for assets in self.sector_mapping.values()
+        ]
         out = pd.concat(sector_series, axis=1)
         out.columns = sector_names
         return out
