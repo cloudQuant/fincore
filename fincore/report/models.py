@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -50,6 +50,56 @@ def _freeze_tables(values: Mapping[str, pd.DataFrame]) -> Mapping[str, pd.DataFr
     return MappingProxyType({name: _copy_table(value, field_name="tables") for name, value in values.items()})
 
 
+def _semantic_1d_list(values: pd.Series | pd.Index) -> list[Any]:
+    """Columnar fast path producing the exact element list of ``[_semantic_value(x) for x in values.tolist()]``."""
+    if isinstance(values, pd.MultiIndex):
+        return [_semantic_value(item) for item in values.tolist()]
+
+    dtype = values.dtype
+    if (
+        isinstance(values, pd.DatetimeIndex)
+        or isinstance(dtype, pd.DatetimeTZDtype)
+        or (isinstance(dtype, np.dtype) and dtype.kind == "M")
+    ):
+        raw_ts = values.tolist()
+        if not values.hasnans:
+            return [{"type": "Timestamp", "value": ts.isoformat()} for ts in raw_ts]
+        return [
+            ({"type": "pandas_nat"} if ts is pd.NaT else {"type": "Timestamp", "value": ts.isoformat()})
+            for ts in raw_ts
+        ]
+
+    if isinstance(values, pd.TimedeltaIndex) or (isinstance(dtype, np.dtype) and dtype.kind == "m"):
+        raw_td = values.tolist()
+        if not values.hasnans:
+            return [{"type": "Timedelta", "value": td.isoformat()} for td in raw_td]
+        return [
+            ({"type": "pandas_nat"} if td is pd.NaT else {"type": "Timedelta", "value": td.isoformat()})
+            for td in raw_td
+        ]
+
+    if isinstance(dtype, np.dtype):
+        kind = dtype.kind
+        if kind == "f":
+            arr = values.to_numpy(copy=False)
+            lst: list[Any] = arr.tolist()
+            if not np.isfinite(arr).all():
+                isnan = math.isnan
+                for idx in np.flatnonzero(~np.isfinite(arr)):
+                    pos = int(idx)
+                    v = lst[pos]
+                    lst[pos] = (
+                        {"type": "float", "value": "nan"}
+                        if isnan(v)
+                        else {"type": "float", "value": "inf" if v > 0 else "-inf"}
+                    )
+            return lst
+        if kind in ("i", "u", "b"):
+            return cast("list[Any]", values.to_numpy(copy=False).tolist())
+
+    return [_semantic_value(item) for item in values.tolist()]
+
+
 def _semantic_value(value: Any) -> Any:
     """Convert a report value to deterministic JSON primitives without formatting it."""
 
@@ -81,7 +131,7 @@ def _semantic_value(value: Any) -> Any:
         return {
             "type": "index",
             "name": _semantic_value(value.name),
-            "values": [_semantic_value(item) for item in value.tolist()],
+            "values": _semantic_1d_list(value),
         }
     raise TypeError(f"report semantic payload does not support {type(value).__module__}.{type(value).__qualname__}")
 
@@ -91,16 +141,22 @@ def _series_payload(value: pd.Series) -> dict[str, Any]:
         "name": _semantic_value(value.name),
         "dtype": str(value.dtype),
         "index": _semantic_value(value.index),
-        "values": [_semantic_value(item) for item in value.tolist()],
+        "values": _semantic_1d_list(value),
     }
 
 
 def _table_payload(value: pd.DataFrame) -> dict[str, Any]:
+    n_cols = value.shape[1]
+    if n_cols == 0:
+        rows: list[list[Any]] = [[] for _ in range(len(value))]
+    else:
+        col_lists = [_semantic_1d_list(value.iloc[:, j]) for j in range(n_cols)]
+        rows = [list(row) for row in zip(*col_lists, strict=False)]
     return {
         "columns": _semantic_value(value.columns),
         "dtypes": [str(dtype) for dtype in value.dtypes],
         "index": _semantic_value(value.index),
-        "values": [[_semantic_value(item) for item in row] for row in value.itertuples(index=False, name=None)],
+        "values": rows,
     }
 
 
@@ -163,6 +219,7 @@ class ReportDocument:
     sections: tuple[ReportSection, ...]
     metadata: Mapping[str, Any] = field(default_factory=dict)
     offline_assets: Mapping[str, str] = field(default_factory=dict)
+    _semantic_digest_cache: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.domain, str) or not self.domain:
@@ -179,6 +236,7 @@ class ReportDocument:
             raise TypeError("offline asset content must be text")
         object.__setattr__(self, "metadata", _mapping(self.metadata, field_name="metadata"))
         object.__setattr__(self, "offline_assets", assets)
+        object.__setattr__(self, "_semantic_digest_cache", None)
 
     def section(self, key: str) -> ReportSection:
         """Resolve one uniquely named report section."""
@@ -206,7 +264,12 @@ class ReportDocument:
     def semantic_digest(self) -> str:
         """Return a stable digest of financial/report semantics, not renderer bytes."""
 
+        cached = self._semantic_digest_cache
+        if cached is not None:
+            return cached
         payload = json.dumps(self.semantic_payload(), sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode(
             "utf-8"
         )
-        return hashlib.sha256(payload).hexdigest()
+        digest = hashlib.sha256(payload).hexdigest()
+        object.__setattr__(self, "_semantic_digest_cache", digest)
+        return digest
