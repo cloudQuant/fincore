@@ -133,11 +133,13 @@ def _factor_dates(factor: pd.Series) -> pd.DatetimeIndex:
 def _period_label(prices_index: pd.DatetimeIndex, factor_dates: pd.DatetimeIndex, period: int, calendar: Any) -> str:
     """Find the first valid source-normalized interval for a return period."""
 
-    for date in factor_dates:
-        location = prices_index.get_indexer(pd.DatetimeIndex((date,)))[0]
-        if location >= 0 and location + period < len(prices_index):
+    if len(factor_dates) and len(prices_index):
+        locations = prices_index.get_indexer(factor_dates)
+        valid = np.flatnonzero((locations >= 0) & (locations + period < len(prices_index)))
+        if len(valid):
+            loc = int(locations[valid[0]])
             return timedelta_to_string(
-                diff_custom_calendar_timedeltas(prices_index[location], prices_index[location + period], calendar)
+                diff_custom_calendar_timedeltas(prices_index[loc], prices_index[loc + period], calendar)
             )
     # A period without price buffer still has a deterministic fallback label.
     return f"{period}D"
@@ -242,6 +244,89 @@ def _quantile_calculation(
         raise
 
 
+def _fast_integer_quantize(
+    data: pd.DataFrame,
+    q: int,
+    *,
+    by_group: bool,
+) -> pd.Series | None:
+    """Vectorized fastpath for integer ``pd.qcut`` when bin edges are strictly increasing."""
+
+    try:
+        vals_all = np.asarray(data["factor"], dtype=float)
+    except (TypeError, ValueError):
+        return None
+    dates = data.index.get_level_values("date")
+    if by_group:
+        grp_col = data["group"]
+        valid_key = (~np.asarray(dates.isna(), dtype=bool)) & (~np.asarray(grp_col.isna(), dtype=bool))
+    else:
+        valid_key = ~np.asarray(dates.isna(), dtype=bool)
+    if not np.any(valid_key):
+        return None
+
+    valid = valid_key & ~np.isnan(vals_all)
+    if not np.any(valid) or not np.isfinite(vals_all[valid]).all():
+        return None
+
+    if by_group:
+        key_idx = pd.MultiIndex.from_arrays((dates[valid_key], data["group"].iloc[np.flatnonzero(valid_key)]))
+        visited_codes, visited_uniques = pd.factorize(key_idx, sort=True)
+    else:
+        visited_codes, visited_uniques = pd.factorize(dates[valid_key], sort=True)
+
+    codes = np.full(len(data), -1, dtype=np.intp)
+    codes[np.flatnonzero(valid_key)] = visited_codes
+
+    v_pos = np.flatnonzero(valid)
+    v_codes = codes[v_pos]
+    v_vals = vals_all[v_pos]
+
+    order = np.lexsort((v_vals, v_codes))
+    s_codes = v_codes[order]
+    s_vals = v_vals[order]
+
+    unique_g, starts, counts = np.unique(s_codes, return_index=True, return_counts=True)
+    if len(unique_g) != len(visited_uniques):
+        return None
+
+    probs = np.linspace(0.0, 1.0, q + 1)
+    virtual = (counts[:, None] - 1) * probs[None, :]
+    lo = np.floor(virtual).astype(np.intp)
+    hi = np.ceil(virtual).astype(np.intp)
+    frac = virtual - lo
+    lo_vals = s_vals[starts[:, None] + lo]
+    hi_vals = s_vals[starts[:, None] + hi]
+    edges = lo_vals + frac * (hi_vals - lo_vals)
+
+    if q > 1 and not np.all(np.diff(edges, axis=1) > 0.0):
+        return None
+
+    if q == 1:
+        buckets = np.ones(len(s_vals), dtype=np.int64)
+    else:
+        g_rep = np.repeat(np.arange(len(unique_g), dtype=np.intp), counts)
+        interior = edges[g_rep, 1:-1]
+        diff = s_vals[:, None] - interior
+        if np.any((diff != 0.0) & (np.abs(diff) <= 1e-13 * np.maximum(1.0, np.abs(interior)))):
+            return None
+        buckets = 1 + np.sum(diff > 0.0, axis=1)
+
+    inv_order = np.empty(len(order), dtype=np.intp)
+    inv_order[order] = np.arange(len(order), dtype=np.intp)
+
+    has_unobserved_cat = (
+        by_group
+        and isinstance(data["group"].dtype, pd.CategoricalDtype)
+        and len(visited_uniques) < len(dates[valid_key].unique()) * len(data["group"].cat.categories)
+    )
+    if has_unobserved_cat:
+        return None
+    has_visited_nan = bool(np.isnan(vals_all[valid_key]).any())
+    out_dtype: Any = float if has_visited_nan else np.int64
+    return pd.Series(buckets[inv_order], index=data.index[v_pos], name="factor_quantile", dtype=out_dtype)
+
+
 def quantize_factor(
     factor_data: pd.DataFrame,
     quantiles: int | Sequence[float] | None = 5,
@@ -273,6 +358,19 @@ def quantize_factor(
 
     data = factor_data.copy(deep=True)
     data.index = data.index.set_names(("date", "asset"))
+
+    if (
+        isinstance(quantiles, (int, np.integer))
+        and quantiles >= 1
+        and bins is None
+        and not zero_aware
+        and not data.empty
+        and not data.index.has_duplicates
+    ):
+        fast_series = _fast_integer_quantize(data, int(quantiles), by_group=by_group)
+        if fast_series is not None:
+            return fast_series
+
     groupers: list[Any] = [data.index.get_level_values("date")]
     if by_group:
         groupers.append(data["group"])
