@@ -64,7 +64,8 @@ def _assert_frame_bits_equal(actual: pd.DataFrame, expected: pd.DataFrame) -> No
 
 def _assert_fastpath_supported(weights: pd.Series, frame: pd.DataFrame) -> None:
     actual = portfolio._float64_position_frame_values(weights, frame)
-    supports_audited_layout = pd.__version__ == "2.2.3"
+    version_parts = tuple(int(part) for part in pd.__version__.split(".")[:2] if part.isdigit())
+    supports_audited_layout = version_parts >= (2, 2)
     assert (actual is not None) is supports_audited_layout
 
 

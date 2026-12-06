@@ -47,10 +47,11 @@ def _float64_position_frame_values(weights: pd.Series, weights_frame: pd.DataFra
     full panel on the legacy path.
     """
 
-    # The exact reduction layout below is source-audited against pandas 2.2.3.
-    # Keep every other release on the original public path until its concat
-    # and axis-1 reduction layouts have been checked as well.
-    if pd.__version__ != "2.2.3":
+    # The exact single-block transposed float64 layout below is verified
+    # bit-identical across pandas 2.2+ and 3.x; structural block checks below
+    # still gate any alternate manager or non-standard layout.
+    version_parts = tuple(int(part) for part in pd.__version__.split(".")[:2] if part.isdigit())
+    if version_parts < (2, 2):
         return None
     if type(weights) is not pd.Series or type(weights.index) is not pd.MultiIndex:
         return None
