@@ -230,6 +230,8 @@ def _quantile_turnover_tables(
     """Assemble typed quantile turnover tables from per-quantile kernel Series."""
 
     quantiles = _quantile_values(factor_data) if legacy_quantiles is None else legacy_quantiles
+    if all(lag > 0 for lag in lags):
+        return performance._batch_positive_quantile_turnover_tables(factor_data["factor_quantile"], quantiles, lags)
     results: dict[int, pd.DataFrame] = {}
     for lag in lags:
         columns = {
@@ -252,6 +254,10 @@ def _rank_autocorrelation_table(
 ) -> pd.DataFrame:
     """Collect all requested rank autocorrelation lags in one table."""
 
+    if all(lag > 0 for lag in lags):
+        by_asset = performance._ranks_by_asset_frame(factor_data)
+        mat = by_asset.to_numpy(dtype=float, copy=False)
+        return pd.DataFrame({lag: performance._rowwise_lag_pearson(mat, by_asset.index, lag) for lag in lags})
     return pd.DataFrame(
         {
             lag: (
@@ -647,20 +653,29 @@ def _analyze_factor(
             cast("Hashable", grp): sub.copy(deep=True)
             for grp, sub in non_null_groups.groupby("group", observed=True, sort=False)
         }
-        can_slice_grouped_ic = not group_neutral and not isinstance(analysis_data["group"].dtype, pd.CategoricalDtype)
+        raw_grouped_ic = (
+            performance.factor_information_coefficient(analysis_data, group_adjust=False, by_group=True)
+            if group_neutral and len(group_frames) > 1
+            else information
+            if not group_neutral
+            else None
+        )
         for group in sorted(group_frames, key=repr):
-            precomputed_ic = (
-                information.xs(group, level="group").copy(deep=True)
-                if can_slice_grouped_ic and not information.empty
-                else None
-            )
+            sub_df = group_frames[group]
+            if raw_grouped_ic is not None and not raw_grouped_ic.empty:
+                grp_dates = pd.DatetimeIndex(
+                    sub_df.index.get_level_values(0).unique().tolist(), name="date"
+                ).sort_values()
+                precomputed_ic: pd.DataFrame | None = raw_grouped_ic.xs(group, level="group").reindex(grp_dates)
+            else:
+                precomputed_ic = None
             grouped[group] = _group_analysis(
                 analysis_data,
                 group,
                 long_short=long_short,
                 equal_weight=equal_weight,
                 lags=lags,
-                group_data=group_frames[group],
+                group_data=sub_df,
                 precomputed_ic=precomputed_ic,
             )
 

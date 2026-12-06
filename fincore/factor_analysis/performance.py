@@ -9,16 +9,19 @@ optional plotting dependencies.
 from __future__ import annotations
 
 import operator
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
 
 from fincore.factor_analysis.calendar import get_forward_returns_columns
 
+if TYPE_CHECKING:
+    from collections.abc import Hashable
 
-def _copy_factor_data(factor_data: pd.DataFrame) -> pd.DataFrame:
-    """Validate and deep-copy a pre-cleaned two-level factor table."""
+
+def _validate_factor_data(factor_data: pd.DataFrame) -> None:
+    """Validate a pre-cleaned two-level factor table without copying."""
 
     if not isinstance(factor_data, pd.DataFrame):
         raise TypeError("factor_data must be a pandas DataFrame")
@@ -26,6 +29,12 @@ def _copy_factor_data(factor_data: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("factor_data must use a two-level (date, asset) MultiIndex")
     if "factor" not in factor_data.columns:
         raise ValueError("factor_data must contain a 'factor' column")
+
+
+def _copy_factor_data(factor_data: pd.DataFrame) -> pd.DataFrame:
+    """Validate and deep-copy a pre-cleaned two-level factor table."""
+
+    _validate_factor_data(factor_data)
     copied = factor_data.copy(deep=True)
     copied.index = copied.index.set_names(("date", "asset"))
     return copied
@@ -303,16 +312,23 @@ def factor_returns(
     pinned strict surface and keeping the enhanced kernel profile-free.
     """
 
-    copied = _copy_factor_data(factor_data)
-    columns = _forward_columns(copied)
+    _validate_factor_data(factor_data)
+    columns = _forward_columns(factor_data)
     if weights is None:
+        copied = _copy_factor_data(factor_data)
         weights = factor_weights(
             copied,
             demeaned=demeaned,
             group_adjust=group_adjust,
             equal_weight=equal_weight,
         )
-    weighted = copied.loc[:, columns].multiply(weights, axis=0)
+        base = copied.loc[:, columns]
+    else:
+        base = factor_data.loc[:, columns]
+        if base.index.names != ["date", "asset"]:
+            base = base.copy(deep=False)
+            base.index = base.index.set_names(("date", "asset"))
+    weighted = base.multiply(weights, axis=0)
     if by_asset:
         return weighted
     return weighted.groupby(level="date", observed=False, sort=True).sum()
@@ -374,44 +390,12 @@ def factor_alpha_beta(
     return pd.DataFrame(result, index=pd.Index(["Ann. alpha", "beta"]))
 
 
-def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1) -> pd.Series:
-    """Return the fraction of names newly entering one quantile per date."""
-
-    if not isinstance(quantile_factor, pd.Series):
-        raise TypeError("quantile_factor must be a pandas Series")
-    if not isinstance(quantile_factor.index, pd.MultiIndex) or quantile_factor.index.nlevels != 2:
-        raise ValueError("quantile_factor must use a two-level (date, asset) MultiIndex")
-    if isinstance(period, bool) or not isinstance(period, int) or period <= 0:
-        raise ValueError("period must be a positive integer")
-    copied = quantile_factor.copy(deep=True)
-    copied.index = copied.index.set_names(("date", "asset"))
-    selected = copied[copied == quantile]
-    if selected.empty:
-        return pd.Series([], dtype=float, name=quantile)
-    sel_dates_raw = pd.DatetimeIndex(selected.index.get_level_values("date"))
-    valid_mask = ~sel_dates_raw.isna()
-    if not valid_mask.any():
-        return pd.Series([], dtype=float, name=quantile)
-    if not valid_mask.all():
-        sel_dates_raw = sel_dates_raw[valid_mask]
-        asset_vals = selected.index.get_level_values("asset")[valid_mask]
-    else:
-        asset_vals = selected.index.get_level_values("asset")
-    selected_dates = pd.DatetimeIndex(sel_dates_raw.unique(), name="date").sort_values()
-    # ``groupby`` materializes scalar timestamps and loses the source level's
-    # frequency.  When this quantile is represented on every source date, use
-    # that public MultiIndex level directly, matching the pinned Series index
-    # metadata for Day and BusinessDay calendars.
-    multi_index = cast("pd.MultiIndex", copied.index)
-    date_level_position = multi_index.names.index("date")
-    source_dates = pd.DatetimeIndex(multi_index.levels[date_level_position], name="date")
-    index = source_dates if selected_dates.equals(source_dates) else selected_dates
-
-    row_dates = selected_dates.get_indexer(sel_dates_raw)
-    asset_codes, uniques = pd.factorize(asset_vals, sort=False)
-    present = np.zeros((len(index), len(uniques)), dtype=bool)
-    present[row_dates, asset_codes] = True
-
+def _turnover_from_presence(
+    present: np.ndarray,
+    index: pd.DatetimeIndex,
+    quantile: Hashable,
+    period: int,
+) -> pd.Series:
     turnover_vals = np.full(len(index), np.nan, dtype=float)
     if len(index) > period:
         curr = present[period:]
@@ -423,17 +407,136 @@ def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1
     return pd.Series(turnover_vals, index=index, name=quantile, dtype=float)
 
 
+def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1) -> pd.Series:
+    """Return the fraction of names newly entering one quantile per date."""
+
+    if not isinstance(quantile_factor, pd.Series):
+        raise TypeError("quantile_factor must be a pandas Series")
+    if not isinstance(quantile_factor.index, pd.MultiIndex) or quantile_factor.index.nlevels != 2:
+        raise ValueError("quantile_factor must use a two-level (date, asset) MultiIndex")
+    if isinstance(period, bool) or not isinstance(period, int) or period <= 0:
+        raise ValueError("period must be a positive integer")
+    q_mask = np.asarray(quantile_factor == quantile, dtype=bool)
+    if not q_mask.any():
+        return pd.Series([], dtype=float, name=quantile)
+    multi_index = cast("pd.MultiIndex", quantile_factor.index)
+    sel_dates_raw = pd.DatetimeIndex(multi_index.get_level_values(0)[q_mask])
+    valid_mask = ~sel_dates_raw.isna()
+    if not valid_mask.any():
+        return pd.Series([], dtype=float, name=quantile)
+    sel_assets_all = multi_index.get_level_values(1)[q_mask]
+    if not valid_mask.all():
+        sel_dates_raw = sel_dates_raw[valid_mask]
+        asset_vals = sel_assets_all[valid_mask]
+    else:
+        asset_vals = sel_assets_all
+    selected_dates = pd.DatetimeIndex(sel_dates_raw.unique(), name="date").sort_values()
+    # ``groupby`` materializes scalar timestamps and loses the source level's
+    # frequency.  When this quantile is represented on every source date, use
+    # that public MultiIndex level directly, matching the pinned Series index
+    # metadata for Day and BusinessDay calendars.
+    source_dates = pd.DatetimeIndex(multi_index.levels[0], name="date")
+    index = source_dates if selected_dates.equals(source_dates) else selected_dates
+
+    row_dates = selected_dates.get_indexer(sel_dates_raw)
+    asset_codes, uniques = pd.factorize(asset_vals, sort=False)
+    present = np.zeros((len(index), len(uniques)), dtype=bool)
+    present[row_dates, asset_codes] = True
+    return _turnover_from_presence(present, index, quantile, period)
+
+
+def _batch_positive_quantile_turnover_tables(
+    quantile_factor: pd.Series,
+    quantiles: tuple[Hashable, ...],
+    lags: tuple[int, ...],
+) -> dict[int, pd.DataFrame]:
+    """Compute turnover DataFrames across all positive lags from one index scan."""
+
+    if not quantiles:
+        return {lag: pd.DataFrame() for lag in lags}
+    multi_index = cast("pd.MultiIndex", quantile_factor.index)
+    source_dates = pd.DatetimeIndex(multi_index.levels[0], name="date")
+    d_codes = multi_index.codes[0]
+    a_codes = multi_index.codes[1]
+    if (
+        not source_dates.is_monotonic_increasing
+        or source_dates.hasnans
+        or (len(d_codes) and (int(np.min(d_codes)) < 0 or int(np.min(a_codes)) < 0))
+    ):
+        return {
+            lag: pd.DataFrame({q: quantile_turnover(quantile_factor, cast("int", q), period=lag) for q in quantiles})
+            for lag in lags
+        }
+
+    n_dates = len(source_dates)
+    n_assets = len(multi_index.levels[1])
+    cols_by_lag: dict[int, dict[Hashable, pd.Series]] = {lag: {} for lag in lags}
+    q_arr = quantile_factor._values
+    for q in quantiles:
+        q_mask = np.asarray(q_arr == q, dtype=bool)
+        if not q_mask.any():
+            empty_s = pd.Series([], dtype=float, name=q)
+            for lag in lags:
+                cols_by_lag[lag][q] = empty_s.copy()
+            continue
+        qd = d_codes[q_mask]
+        qa = a_codes[q_mask]
+        date_has_q = np.zeros(n_dates, dtype=bool)
+        date_has_q[qd] = True
+        if date_has_q.all():
+            q_index = source_dates
+            present = np.zeros((n_dates, n_assets), dtype=bool)
+            present[qd, qa] = True
+        else:
+            active_d = np.flatnonzero(date_has_q)
+            q_index = pd.DatetimeIndex(source_dates.take(active_d), name="date")
+            remap = np.empty(n_dates, dtype=np.intp)
+            remap[active_d] = np.arange(len(active_d), dtype=np.intp)
+            present = np.zeros((len(active_d), n_assets), dtype=bool)
+            present[remap[qd], qa] = True
+        for lag in lags:
+            cols_by_lag[lag][q] = _turnover_from_presence(present, q_index, q, lag)
+    return {lag: pd.DataFrame(cols_by_lag[lag]) for lag in lags}
+
+
+def _rowwise_lag_pearson(mat: np.ndarray, index: pd.Index, period: int) -> pd.Series:
+    """Vectorized row-wise Pearson correlation between ``mat[period:]`` and ``mat[:-period]``."""
+
+    n_rows = mat.shape[0]
+    out = np.full(n_rows, np.nan, dtype=float)
+    if n_rows > period and mat.shape[1] >= 2:
+        x = mat[period:]
+        y = mat[:-period]
+        valid = np.isfinite(x) & np.isfinite(y)
+        cnt = valid.sum(axis=1)
+        xv = np.where(valid, x, 0.0)
+        yv = np.where(valid, y, 0.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            mx = xv.sum(axis=1) / cnt
+            my = yv.sum(axis=1) / cnt
+            dx = np.where(valid, x - mx[:, None], 0.0)
+            dy = np.where(valid, y - my[:, None], 0.0)
+            denom = np.sqrt((dx * dx).sum(axis=1) * (dy * dy).sum(axis=1))
+            corr = np.where((cnt >= 2) & (denom > 0.0), (dx * dy).sum(axis=1) / denom, np.nan)
+        out[period:] = np.where(np.isnan(corr), np.nan, np.clip(corr, -1.0, 1.0))
+    return pd.Series(out, index=index, name=period, dtype=float)
+
+
+def _ranks_by_asset_frame(factor_data: pd.DataFrame) -> pd.DataFrame:
+    _validate_factor_data(factor_data)
+    factor_s = factor_data["factor"].copy(deep=False)
+    factor_s.index = factor_data.index.set_names(("date", "asset"))
+    ranks = factor_s.groupby(level="date", observed=False, sort=True).rank()
+    return ranks.unstack("asset")
+
+
 def factor_rank_autocorrelation(factor_data: pd.DataFrame, period: int = 1) -> pd.Series:
     """Compute cross-sectional rank autocorrelation after a date-period shift."""
 
     if isinstance(period, bool) or not isinstance(period, int) or period <= 0:
         raise ValueError("period must be a positive integer")
-    copied = _copy_factor_data(factor_data)
-    ranks = copied["factor"].groupby(level="date", observed=False, sort=True).rank()
-    by_asset = ranks.unstack("asset")
-    autocorrelation = by_asset.corrwith(by_asset.shift(period), axis=1)
-    autocorrelation.name = period
-    return autocorrelation
+    by_asset = _ranks_by_asset_frame(factor_data)
+    return _rowwise_lag_pearson(by_asset.to_numpy(dtype=float, copy=False), by_asset.index, period)
 
 
 def cumulative_returns(returns: pd.Series | pd.DataFrame | np.ndarray) -> pd.Series | pd.DataFrame | np.ndarray:
@@ -462,15 +565,17 @@ def _mean_return_by_quantile_per_date(
     group_adjust: bool,
 ) -> pd.DataFrame:
     """Build the canonical per-date mean/std/count table once for reuse."""
-    copied = _copy_factor_data(factor_data)
-    if "factor_quantile" not in copied.columns:
+    _validate_factor_data(factor_data)
+    if "factor_quantile" not in factor_data.columns:
         raise ValueError("factor_data must contain a 'factor_quantile' column")
-    if by_group and "group" not in copied.columns:
+    if by_group and "group" not in factor_data.columns:
         raise ValueError("factor_data must contain a 'group' column when by_group=True")
     if group_adjust:
-        copied = _demean_forward_returns(copied, by_group=True)
+        copied = _demean_forward_returns(factor_data, by_group=True)
     elif demeaned:
-        copied = _demean_forward_returns(copied, by_group=False)
+        copied = _demean_forward_returns(factor_data, by_group=False)
+    else:
+        copied = _copy_factor_data(factor_data)
     columns = _forward_columns(copied)
     groupers: list[object] = [copied["factor_quantile"], _date_key(copied)]
     if by_group:
