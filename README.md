@@ -22,8 +22,11 @@ Pyfolio, and Alphalens, but rebuilds them as one low-coupling core rather than
 three package-shaped APIs. The public contract is organized by domain and each
 capability has one canonical implementation path.
 
-Version **0.5.1** is a quality-maintenance release that preserves the
-deliberately breaking 0.5.0 public contract. It does **not** provide
+Version **0.5.2** is a pure-Python performance and quality release that
+delivers **12.8x–48.9x end-to-end speedups** across factor analysis, portfolio
+reporting, attribution, GARCH risk, simulation bootstrap, and mean-variance
+optimization while preserving the 0.5.0 public contract with bit-identical
+SHA-256 report and provenance digests. It does **not** provide
 `fincore.empyrical`, `fincore.pyfolio`, `fincore.alphalens`, flat root metric
 functions, compatibility aliases, or façade classes. Update imports to the
 focused domain modules described in the [migration guide](docs/MIGRATION.md).
@@ -41,6 +44,24 @@ focused domain modules described in the [migration guide](docs/MIGRATION.md).
 
 The package root is only a namespace index. Import executable functions and
 models from their owning leaf module, not from `fincore` itself.
+
+## Performance highlights (0.5.2, pure Python)
+
+All optimizations use pure Python + `numpy`/`pandas`/`scipy` (zero C++/Cython/Rust
+extensions) with verified SHA-256 digest and IEEE-754 numerical parity:
+
+| End-to-end pipeline / workload | Pre-opt (`f1efd00`) | `0.5.2` | Speedup |
+| --- | ---: | ---: | ---: |
+| Attribution suite (`Brinson` + style tilts + style perf + `perf_attrib`) | `1,678.0 ms` | **`34.3 ms`** | **`48.9x`** |
+| Round-trip FIFO pairing & stats (`20,000` trades · 20 symbols) | `1,497.9 ms` | **`46.7 ms`** | **`32.1x`** |
+| Portfolio analytics & HTML report (`2,520` days + `20k` trades) | `3,500.0 ms` | **`175.1 ms`** | **`20.0x`** |
+| Portfolio analytics & HTML report (with 15-metric × 1,000 bootstrap) | `6,280.4 ms` | **`355.8 ms`** | **`17.7x`** |
+| Factor analysis full pipeline (`50,400` rows · 10 sectors · 3 horizons + HTML) | `11,021.2 ms` | **`861.4 ms`** | **`12.8x`** |
+| Rolling 6-metric suite (`2,520` days · `window=252`) | `1,538.1 ms` | **`6.7 ms`** | **`228.1x`** |
+
+See [性能优化实战（中文）](docs/因子分析与绩效分析性能优化实战.md) and
+[Iteration 53 基准对比报告](docs/plans/iteration53-benchmark-comparison-report.md)
+for algorithm details and 34-kernel benchmarks.
 
 ## Install
 
@@ -141,8 +162,8 @@ as `fincore.factor_analysis.data`, `analysis`, `performance`, `portfolio`, or
 ## Development and verification
 
 ```bash
-/Users/yunjinqi/opt/anaconda3/bin/conda run -n base python -m pytest -o addopts='' tests/docs tests/packaging -q
-/Users/yunjinqi/opt/anaconda3/bin/conda run -n base python -m ruff check fincore scripts tests
+python -m pytest -o addopts='' tests/docs tests/packaging -q
+python -m ruff check fincore scripts tests
 ```
 
 The release-quality and provenance records live under `docs/quality/`. A local
@@ -164,6 +185,14 @@ members cover backtesting, strategy authoring, tooling, and web workflows:
 
 More details on how these projects fit together:
 [Ecosystem](https://cloudquant.github.io/fincore/ecosystem/) in the online docs.
+
+## Community & WeChat Official Account（微信公众号）
+
+扫码关注微信公众号，获取 `fincore` 与 `backtrader` 量化研究、纯 Python 性能优化实战与版本更新动态：
+
+<p align="center">
+  <img src="docs/images/wechat-qrcode.jpeg" alt="微信公众号二维码 / WeChat Official Account QR Code" width="240"/>
+</p>
 
 ## License and third-party notices
 

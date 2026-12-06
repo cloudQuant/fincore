@@ -12,7 +12,7 @@ python:
     - method: pip
       path: .
       extra_requirements:
-        - viz
+        - visualization
 # MkDocs config must be top-level (required as of 2025)
 mkdocs:
   configuration: mkdocs.yml

@@ -15,8 +15,8 @@ if TYPE_CHECKING:
 
 
 def test_pyproject_version_is_current_development_release() -> None:
-    """The project metadata targets the current development version."""
-    assert _pyproject_version() == "0.5.2.dev0"
+    """The project metadata targets the current release version."""
+    assert _pyproject_version() == "0.5.2"
 
 
 def test_sha256_is_deterministic(tmp_path: Path) -> None:

@@ -40,4 +40,12 @@ fincore's public surfaces declare their state in a machine-readable registry
 (`fincore.capabilities`) rendered as `docs/quality/capability-inventory.md`.
 States are `stable`, `experimental`, `provider_required`, and
 `not_implemented`. Consult that inventory before depending on a surface in
- production.
+production.
+
+## Community & WeChat Official Account（微信公众号）
+
+扫码关注微信公众号，获取 `fincore` 与 `backtrader` 量化投研、性能优化实战与生态更新动态：
+
+<p align="center">
+  <img src="../assets/wechat-qrcode.jpeg" alt="微信公众号二维码 / WeChat Official Account QR Code" width="240"/>
+</p>
