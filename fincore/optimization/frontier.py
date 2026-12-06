@@ -96,15 +96,27 @@ def efficient_frontier(
             "weight bounds are infeasible: the sum of maximum asset weights is below 1",
         )
 
-    # --- constraints: weights sum to 1 ---
-    constraints = [{"type": "eq", "fun": lambda w: np.sum(w) - 1.0}]
+    cov_sym = 0.5 * (cov + cov.T)
+    cov_scale = max(float(np.max(np.abs(np.diag(cov_sym)))), 1e-12)
+    cov_scaled = cov_sym / cov_scale
+    ones_n = np.ones(n, dtype=float)
+
+    # --- constraints: weights sum to 1 (with exact analytical Jacobian) ---
+    constraints: list[dict[str, Any]] = [
+        {"type": "eq", "fun": lambda w: float(np.sum(w)) - 1.0, "jac": lambda _w: ones_n}
+    ]
 
     # --- helper: portfolio stats ---
     def _port_vol(w: np.ndarray) -> float:
-        return float(np.sqrt(w @ cov @ w))
+        var = float(w @ cov_sym @ w)
+        return float(np.sqrt(var)) if var > 0.0 else 0.0
 
     def _port_ret(w: np.ndarray) -> float:
         return float(w @ mu)
+
+    def _quad_var_and_grad(w: np.ndarray) -> tuple[float, np.ndarray]:
+        cw = cov_scaled @ w
+        return 0.5 * float(w @ cw), cw
 
     def _validate_weight_contract(w: np.ndarray, *, context: str, target: float | None = None) -> dict[str, float]:
         """Validate post-solver feasibility rather than trusting ``success`` alone."""
@@ -147,12 +159,13 @@ def efficient_frontier(
     # --- minimum-variance portfolio ---
     w0 = np.ones(n) / n
     res_mv = sp_opt.minimize(
-        _port_vol,
+        _quad_var_and_grad,
         w0,
+        jac=True,
         method="SLSQP",
         bounds=bounds,
         constraints=constraints,
-        options={"ftol": 1e-12, "maxiter": 1000},
+        options={"ftol": 1e-13, "maxiter": 1000},
     )
     mv_w = validate_result(res_mv, context="min_variance")
     mv_diagnostics = _validate_weight_contract(mv_w, context="min_variance")
@@ -160,19 +173,24 @@ def efficient_frontier(
     mv_vol = _port_vol(mv_w)
 
     # --- max-Sharpe portfolio ---
-    def _neg_sharpe(w: np.ndarray) -> float:
-        vol = _port_vol(w)
-        if vol < 1e-12:
-            return 1e6  # pragma: no cover -- Edge case for optimization
-        return -((_port_ret(w) - risk_free_rate) / vol)
+    def _neg_sharpe_and_grad(w: np.ndarray) -> tuple[float, np.ndarray]:
+        cw = cov_sym @ w
+        var = float(w @ cw)
+        if var <= 1e-24:
+            return 1e6, -mu  # pragma: no cover -- Edge case for optimization
+        vol = float(np.sqrt(var))
+        excess = float(w @ mu) - risk_free_rate
+        grad = (excess * cw - var * mu) / (var * vol)
+        return -(excess / vol), grad
 
     res_ms = sp_opt.minimize(
-        _neg_sharpe,
+        _neg_sharpe_and_grad,
         w0,
+        jac=True,
         method="SLSQP",
         bounds=bounds,
         constraints=constraints,
-        options={"ftol": 1e-12, "maxiter": 1000},
+        options={"ftol": 1e-13, "maxiter": 1000},
     )
     ms_w = validate_result(res_ms, context="max_sharpe")
     ms_diagnostics = _validate_weight_contract(ms_w, context="max_sharpe")
@@ -204,14 +222,18 @@ def efficient_frontier(
             w_valid = max_return_weights.copy()
             diagnostics = {**max_return_diagnostics, "solver": "bounded_linear_max_return"}
         else:
-            cons_i = [*constraints, {"type": "eq", "fun": lambda w, t=target: _port_ret(w) - t}]
+            cons_i = [
+                *constraints,
+                {"type": "eq", "fun": lambda w, t=target: _port_ret(w) - t, "jac": lambda _w: mu},
+            ]
             res = sp_opt.minimize(
-                _port_vol,
+                _quad_var_and_grad,
                 previous_weights,
+                jac=True,
                 method="SLSQP",
                 bounds=bounds,
                 constraints=cons_i,
-                options={"ftol": 1e-12, "maxiter": 1000},
+                options={"ftol": 1e-13, "maxiter": 1000},
             )
             w_valid = validate_result(res, context=f"frontier_point_{i}", allow_nan=False)
             diagnostics = {
