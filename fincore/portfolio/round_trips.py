@@ -17,7 +17,7 @@
 """Round-trip trade metrics."""
 
 import logging
-from collections import deque
+import math
 
 import numpy as np
 import pandas as pd
@@ -267,88 +267,144 @@ def extract_round_trips(transactions, portfolio_value=None):
     import warnings
 
     transactions = groupby_consecutive(transactions)
-    roundtrips = []
+    if transactions.empty:
+        return pd.DataFrame()
 
-    for sym, trans_sym in transactions.groupby("symbol"):
-        trans_sym = trans_sym.sort_index()
-        # Use quantity-based stack: (price, qty, dt) instead of expanding individual shares
-        qty_stack = deque()  # deque of (signed_price, quantity, dt)
-        for row in trans_sym.itertuples():
-            dt = row.Index
-            if pd.isna(row.amount) or row.amount == 0 or pd.isna(row.price):
-                continue
-            if row.price < 0:
-                warnings.warn("Negative price detected, ignoring for round-trip.", stacklevel=2)
-                continue
+    sym_arr = transactions["symbol"].to_numpy(copy=False)
+    dt_asi8 = pd.to_datetime(transactions.index).asi8
+    if len(sym_arr) > 1:
+        same_sym = sym_arr[1:] == sym_arr[:-1]
+        seen_breaks = int(np.count_nonzero(~same_sym)) + 1
+        if seen_breaks != transactions["symbol"].nunique(dropna=False) or bool(
+            np.any(same_sym & (dt_asi8[1:] < dt_asi8[:-1]))
+        ):
+            transactions = pd.concat([t.sort_index() for _, t in transactions.groupby("symbol", sort=True)])
 
-            signed_price = row.price * np.sign(row.amount)
-            remaining = abs(row.amount)
-            if (len(qty_stack) == 0) or (np.copysign(1, qty_stack[-1][0]) == np.copysign(1, row.amount)):
-                qty_stack.append((signed_price, remaining, dt))
-            else:
-                # Close round-trip(s)
-                pnl = 0.0
-                invested = 0.0
-                first_open_dt = None
+    sym_list = transactions["symbol"].tolist()
+    amt_list = transactions["amount"].tolist()
+    price_list = transactions["price"].tolist()
+    dt_list = list(transactions.index)
 
-                while (
-                    remaining > 0
-                    and len(qty_stack) > 0
-                    and (np.copysign(1, qty_stack[0][0]) != np.copysign(1, signed_price))
-                ):
-                    prev_price, prev_qty, prev_dt = qty_stack[0]
-                    if first_open_dt is None:
-                        first_open_dt = prev_dt
-                    matched = min(remaining, prev_qty)
+    out_pnl: list[float] = []
+    out_open_dt: list[object] = []
+    out_close_dt: list[object] = []
+    out_long: list[bool] = []
+    out_rt_ret: list[float] = []
+    out_sym: list[object] = []
+
+    stack_p: list[float] = []
+    stack_q: list[float] = []
+    stack_dt: list[object] = []
+    head = 0
+    sentinel = object()
+    cur_sym: object = sentinel
+    copysign = math.copysign
+    isnan = math.isnan
+
+    for sym, amt, price, dt in zip(sym_list, amt_list, price_list, dt_list, strict=False):
+        if sym != cur_sym:
+            cur_sym = sym
+            stack_p.clear()
+            stack_q.clear()
+            stack_dt.clear()
+            head = 0
+
+        if (
+            amt is None
+            or amt is pd.NA
+            or (isinstance(amt, float) and isnan(amt))
+            or amt == 0
+            or price is None
+            or price is pd.NA
+            or (isinstance(price, float) and isnan(price))
+        ):
+            continue
+        if price < 0:
+            warnings.warn("Negative price detected, ignoring for round-trip.", stacklevel=2)
+            continue
+
+        amt_f = float(amt)
+        price_f = float(price)
+        amt_sign = 1.0 if amt_f > 0.0 else -1.0
+        signed_price = price_f * amt_sign
+        remaining = abs(amt_f)
+        if head >= len(stack_p) or copysign(1.0, stack_p[-1]) == amt_sign:
+            stack_p.append(signed_price)
+            stack_q.append(remaining)
+            stack_dt.append(dt)
+        else:
+            pnl = 0.0
+            invested = 0.0
+            first_open_dt = None
+            sp_sign = copysign(1.0, signed_price)
+            n_stack = len(stack_p)
+            while remaining > 0.0 and head < n_stack and copysign(1.0, stack_p[head]) != sp_sign:
+                prev_price = stack_p[head]
+                prev_qty = stack_q[head]
+                prev_dt = stack_dt[head]
+                if first_open_dt is None:
+                    first_open_dt = prev_dt
+                if remaining >= prev_qty:
+                    matched = prev_qty
                     pnl += -(signed_price + prev_price) * matched
                     invested += abs(prev_price) * matched
                     remaining -= matched
-                    if matched == prev_qty:
-                        qty_stack.popleft()
-                    else:
-                        qty_stack[0] = (prev_price, prev_qty - matched, prev_dt)
+                    head += 1
+                else:
+                    matched = remaining
+                    pnl += -(signed_price + prev_price) * matched
+                    invested += abs(prev_price) * matched
+                    stack_q[head] = prev_qty - matched
+                    remaining = 0.0
 
-                if first_open_dt is not None:
-                    roundtrips.append(
-                        {
-                            "pnl": pnl,
-                            "open_dt": first_open_dt,
-                            "close_dt": dt,
-                            "long": signed_price < 0,
-                            "rt_returns": pnl / invested if invested != 0 else 0,
-                            "symbol": sym,
-                        }
-                    )
+            if head >= len(stack_p):
+                stack_p.clear()
+                stack_q.clear()
+                stack_dt.clear()
+                head = 0
 
-                # Push leftover onto stack
-                if remaining > 0:
-                    qty_stack.append((signed_price, remaining, dt))
+            if first_open_dt is not None:
+                out_pnl.append(pnl)
+                out_open_dt.append(first_open_dt)
+                out_close_dt.append(dt)
+                out_long.append(signed_price < 0.0)
+                out_rt_ret.append(pnl / invested if invested != 0.0 else 0.0)
+                out_sym.append(sym)
 
-    roundtrips = pd.DataFrame(roundtrips)
+            if remaining > 0.0:
+                stack_p.append(signed_price)
+                stack_q.append(remaining)
+                stack_dt.append(dt)
 
-    if len(roundtrips) == 0:
-        return roundtrips
+    if not out_pnl:
+        return pd.DataFrame()
 
+    roundtrips = pd.DataFrame(
+        {
+            "pnl": out_pnl,
+            "open_dt": out_open_dt,
+            "close_dt": out_close_dt,
+            "long": out_long,
+            "rt_returns": out_rt_ret,
+            "symbol": out_sym,
+        }
+    )
     roundtrips["duration"] = roundtrips["close_dt"].sub(roundtrips["open_dt"])
 
     if portfolio_value is not None:
         pv_dates = pd.to_datetime(portfolio_value.index).floor("D")
-        pv = pd.DataFrame({"portfolio_value": portfolio_value.to_numpy()}, index=pv_dates).groupby(level=0).last()
-        pv.index.name = "date"
+        pv_s = pd.Series(portfolio_value.to_numpy(), index=pv_dates).groupby(level=0).last()
 
         rt_dates = pd.to_datetime(roundtrips["close_dt"]).dt.floor("D")
-        pv_tz = pv.index.tz
+        pv_tz = pv_s.index.tz
         rt_tz = rt_dates.dt.tz
         if pv_tz is not None:
             rt_dates = rt_dates.dt.tz_localize(pv_tz) if rt_tz is None else rt_dates.dt.tz_convert(pv_tz)
         elif rt_tz is not None:
             rt_dates = rt_dates.dt.tz_localize(None)
 
-        roundtrips["date"] = rt_dates
-        tmp = roundtrips.join(pv, on="date")
-
-        roundtrips["returns"] = tmp.pnl / tmp.portfolio_value
-        roundtrips = roundtrips.drop("date", axis="columns")
+        aligned_pv = pv_s.reindex(rt_dates).to_numpy(dtype=float)
+        roundtrips["returns"] = roundtrips["pnl"].to_numpy(dtype=float) / aligned_pv
 
     return roundtrips
 
@@ -462,48 +518,40 @@ def gen_round_trip_stats(round_trips: pd.DataFrame) -> dict:
             "symbols": pd.DataFrame(),
         }
 
-    # Helper function to apply custom and built-in functions
-    def apply_custom_and_built_in_funcs(grouped, stats_dict):
-        """Apply custom and built-in aggregation functions to grouped data.
-
-        Parameters
-        ----------
-        grouped : pd.core.groupby.GroupBy
-            Grouped data to aggregate.
-        stats_dict : dict
-            Dictionary mapping stat names to either callables (custom functions)
-            or strings (built-in aggregation functions).
-
-        Returns
-        -------
-        pd.DataFrame
-            Aggregated results.
-        """
-        # Separate custom functions from built-in functions
-        custom_funcs = {k: v for k, v in stats_dict.items() if callable(v)}
-        built_in_funcs = [v for k, v in stats_dict.items() if not callable(v)]
-
-        # Apply custom functions manually
-        custom_results = {}
-        for func_name, func in custom_funcs.items():
-            custom_results[func_name] = grouped.apply(func)
-        custom_results = pd.DataFrame(custom_results)
-
-        # Apply built-in functions
-        if built_in_funcs:
-            built_in_results = grouped.agg(built_in_funcs)
-            # Combine results
-            return pd.concat([custom_results, built_in_results], axis=1)
-        return custom_results  # pragma: no cover -- Edge case when no built-in funcs
-
     # Check if 'returns' column exists, if not use 'rt_returns'
     returns_col = "returns" if "returns" in round_trips.columns else "rt_returns"
 
-    # Generate statistics for pnl, summary, duration, and returns
+    all_agg = round_trips.groupby("symbol")[returns_col].agg(["mean", "median", "max", "min"])
+    pos_sub = round_trips.loc[round_trips[returns_col] > 0]
+    neg_sub = round_trips.loc[round_trips[returns_col] < 0]
+    pos_agg = (
+        pos_sub.groupby("symbol")[returns_col].agg(["mean", "median"]).reindex(all_agg.index)
+        if not pos_sub.empty
+        else pd.DataFrame(np.nan, index=all_agg.index, columns=["mean", "median"])
+    )
+    neg_agg = (
+        neg_sub.groupby("symbol")[returns_col].agg(["mean", "median"]).reindex(all_agg.index)
+        if not neg_sub.empty
+        else pd.DataFrame(np.nan, index=all_agg.index, columns=["mean", "median"])
+    )
+    symbols_stats = pd.DataFrame(
+        {
+            "Avg returns all round_trips": all_agg["mean"],
+            "Avg returns winning": pos_agg["mean"],
+            "Avg returns losing": neg_agg["mean"],
+            "Median returns all round_trips": all_agg["median"],
+            "Median returns winning": pos_agg["median"],
+            "Median returns losing": neg_agg["median"],
+            "max": all_agg["max"],
+            "min": all_agg["min"],
+        },
+        index=all_agg.index,
+    ).T
+
     return {
         "pnl": agg_all_long_short(round_trips, "pnl", PNL_STATS),
         "summary": agg_all_long_short(round_trips, "pnl", SUMMARY_STATS),
         "duration": agg_all_long_short(round_trips, "duration", DURATION_STATS, group_aware_stats=DURATION_STATS_GROUP),
         "returns": agg_all_long_short(round_trips, returns_col, RETURN_STATS),
-        "symbols": apply_custom_and_built_in_funcs(round_trips.groupby("symbol")[returns_col], RETURN_STATS).T,
+        "symbols": symbols_stats,
     }
