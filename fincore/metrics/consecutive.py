@@ -54,6 +54,24 @@ def _resample_apply_final(ret: pd.Series) -> float:
     return cast("float", cum_returns_final(ret))
 
 
+def _resample_compounded(returns: pd.Series, freq: str) -> pd.Series:
+    arr = returns.to_numpy(dtype=float, copy=False)
+    nan_mask = np.isnan(arr)
+    clean = np.where(nan_mask, 0.0, arr)
+    if np.all(np.isfinite(clean)) and np.all(clean > -1.0):
+        import pandas as pd_rt
+
+        log_s = pd_rt.Series(np.log1p(clean), index=returns.index)
+        summed = log_s.resample(freq).sum(min_count=1)
+        comp = cast("pd.Series", np.expm1(summed))
+        comp_arr = comp.to_numpy(dtype=float, copy=False)
+        with np.errstate(invalid="ignore"):
+            ambiguous = np.any((np.abs(comp_arr) > 0.0) & (np.abs(comp_arr) <= 1e-12))
+        if not ambiguous:
+            return comp
+    return returns.resample(freq).apply(_resample_apply_final)
+
+
 def _max_consecutive_run(
     series: pd.Series,
     condition: Callable[[pd.Series], pd.Series],
@@ -93,8 +111,8 @@ def consecutive_stats(returns: pd.Series) -> dict[str, float | int]:
         }
 
     # Resample once
-    weekly_returns = returns.resample(pandas_frequency(WEEKLY)).apply(_resample_apply_final)
-    monthly_returns = returns.resample(pandas_frequency(MONTHLY)).apply(_resample_apply_final)
+    weekly_returns = _resample_compounded(returns, pandas_frequency(WEEKLY))
+    monthly_returns = _resample_compounded(returns, pandas_frequency(MONTHLY))
 
     def up(s):
         """Check if a value is positive.
@@ -265,7 +283,7 @@ def max_consecutive_up_weeks(returns: pd.Series) -> float | int:
     """
     if len(returns) < 1:
         return np.nan
-    weekly_returns = returns.resample(pandas_frequency(WEEKLY)).apply(_resample_apply_final)
+    weekly_returns = _resample_compounded(returns, pandas_frequency(WEEKLY))
     return _max_consecutive_run(weekly_returns, lambda s: s > 0)
 
 
@@ -285,7 +303,7 @@ def max_consecutive_down_weeks(returns: pd.Series) -> float | int:
     """
     if len(returns) < 1:
         return np.nan
-    weekly_returns = returns.resample(pandas_frequency(WEEKLY)).apply(_resample_apply_final)
+    weekly_returns = _resample_compounded(returns, pandas_frequency(WEEKLY))
     return _max_consecutive_run(weekly_returns, lambda s: s < 0)
 
 
@@ -305,7 +323,7 @@ def max_consecutive_up_months(returns: pd.Series) -> float | int:
     """
     if len(returns) < 1:
         return np.nan
-    monthly_returns = returns.resample(pandas_frequency(MONTHLY)).apply(_resample_apply_final)
+    monthly_returns = _resample_compounded(returns, pandas_frequency(MONTHLY))
     return _max_consecutive_run(monthly_returns, lambda s: s > 0)
 
 
@@ -325,7 +343,7 @@ def max_consecutive_down_months(returns: pd.Series) -> float | int:
     """
     if len(returns) < 1:
         return np.nan
-    monthly_returns = returns.resample(pandas_frequency(MONTHLY)).apply(_resample_apply_final)
+    monthly_returns = _resample_compounded(returns, pandas_frequency(MONTHLY))
     return _max_consecutive_run(monthly_returns, lambda s: s < 0)
 
 

@@ -291,6 +291,71 @@ def get_max_drawdown_underwater(
     return cast("tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]", (peak, valley, recovery))
 
 
+def _top_drawdowns_with_positions(
+    df_cum: pd.Series,
+    top: int,
+) -> list[tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp, int, int]]:
+    if len(df_cum) == 0 or top <= 0:
+        return []
+    cum_arr = df_cum.to_numpy(dtype=float, copy=False)
+    running_max_arr = np.maximum.accumulate(cum_arr)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        uw_vals = cum_arr / running_max_arr - 1.0
+
+    if not np.isfinite(uw_vals).all():
+        underwater = pd.Series(uw_vals, index=df_cum.index)
+        fallback_out: list[tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp, int, int]] = []
+        for _ in range(top):
+            positions = _get_max_drawdown_positions(underwater)
+            if positions is None:
+                break
+            peak_pos, valley_pos, rec_pos = positions
+            peak = underwater.index[peak_pos]
+            valley = underwater.index[valley_pos]
+            recovery = pd.NaT if rec_pos is None else underwater.index[rec_pos]
+            if rec_pos is not None:
+                underwater = pd.concat([underwater.iloc[: peak_pos + 1], underwater.iloc[rec_pos:]])
+            else:
+                underwater = underwater.iloc[: peak_pos + 1]
+            fallback_out.append(
+                cast("tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp, int, int]", (peak, valley, recovery, -1, -1))
+            )
+            if len(underwater) == 0:
+                break
+        return fallback_out
+
+    orig_pos = np.arange(len(uw_vals), dtype=np.intp)
+    idx_obj = df_cum.index
+    out: list[tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp, int, int]] = []
+    for _ in range(top):
+        if len(uw_vals) == 0:
+            break
+        v_idx = int(np.argmin(uw_vals))
+        if uw_vals[v_idx] >= 0.0:
+            break
+        peak_cands = np.flatnonzero(uw_vals[: v_idx + 1] == 0.0)
+        p_idx = int(peak_cands[-1]) if len(peak_cands) else 0
+        rec_cands = np.flatnonzero(uw_vals[v_idx:] == 0.0)
+        r_idx = v_idx + int(rec_cands[0]) if len(rec_cands) else None
+
+        p_orig = int(orig_pos[p_idx])
+        v_orig = int(orig_pos[v_idx])
+        peak = idx_obj[p_orig]
+        valley = idx_obj[v_orig]
+        recovery = pd.NaT if r_idx is None else idx_obj[int(orig_pos[r_idx])]
+        out.append(
+            cast("tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp, int, int]", (peak, valley, recovery, p_orig, v_orig))
+        )
+
+        if r_idx is not None:
+            uw_vals = np.concatenate((uw_vals[: p_idx + 1], uw_vals[r_idx:]))
+            orig_pos = np.concatenate((orig_pos[: p_idx + 1], orig_pos[r_idx:]))
+        else:
+            uw_vals = uw_vals[: p_idx + 1]
+            orig_pos = orig_pos[: p_idx + 1]
+    return out
+
+
 def get_top_drawdowns(
     returns: pd.Series,
     top: int = 10,
@@ -309,39 +374,26 @@ def get_top_drawdowns(
     drawdowns : list
         List of (peak, valley, recovery) tuples.
     """
-    returns = returns.copy()
+    if len(returns) == 0 or top <= 0:
+        return []
     df_cum = cast("pd.Series", _cum_returns(returns, starting_value=1.0))
-    running_max = pd.Series(np.maximum.accumulate(df_cum.to_numpy()), index=df_cum.index)
-    underwater = df_cum / running_max - 1
+    return [(p, v, r) for p, v, r, _, _ in _top_drawdowns_with_positions(df_cum, top=top)]
 
-    drawdowns = []
-    for _ in range(top):
-        positions = _get_max_drawdown_positions(underwater)
-        if positions is None:
-            break
 
-        peak_position, valley_position, recovery_position = positions
-        peak = underwater.index[peak_position]
-        valley = underwater.index[valley_position]
-        recovery = pd.NaT if recovery_position is None else underwater.index[recovery_position]
-
-        # Slice out draw-down period
-        if recovery_position is not None:
-            underwater = pd.concat(
-                [
-                    underwater.iloc[: peak_position + 1],
-                    underwater.iloc[recovery_position:],
-                ]
-            )
-        else:
-            # the drawdown has not ended yet
-            underwater = underwater.iloc[: peak_position + 1]
-
-        drawdowns.append(cast("tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]", (peak, valley, recovery)))
-        if (len(returns) == 0) or (len(underwater) == 0):
-            break
-
-    return drawdowns
+def _inclusive_business_days(peak: object, recovery: object) -> int:
+    p_ts = pd.Timestamp(cast("pd.Timestamp", peak))
+    r_ts = pd.Timestamp(cast("pd.Timestamp", recovery))
+    if r_ts >= p_ts and (p_ts.hour, p_ts.minute, p_ts.second, p_ts.microsecond, p_ts.nanosecond) == (
+        r_ts.hour,
+        r_ts.minute,
+        r_ts.second,
+        r_ts.microsecond,
+        r_ts.nanosecond,
+    ):
+        d0 = np.datetime64(p_ts.strftime("%Y-%m-%d"), "D")
+        d1 = np.datetime64(r_ts.strftime("%Y-%m-%d"), "D") + np.timedelta64(1, "D")
+        return int(np.busday_count(d0, d1))
+    return len(pd.date_range(p_ts, r_ts, freq="B"))
 
 
 def gen_drawdown_table(returns: pd.Series, top: int = 10) -> pd.DataFrame:
@@ -359,40 +411,44 @@ def gen_drawdown_table(returns: pd.Series, top: int = 10) -> pd.DataFrame:
     df_drawdowns : pd.DataFrame
         Information about top drawdowns.
     """
-    df_cum = _cum_returns(returns, starting_value=1.0)
-    drawdown_periods = get_top_drawdowns(returns, top=top)
-    df_drawdowns = pd.DataFrame(
+    df_cum = cast("pd.Series", _cum_returns(returns, starting_value=1.0))
+    dd_with_pos = _top_drawdowns_with_positions(df_cum, top=top)
+    cum_arr = df_cum.to_numpy(dtype=float, copy=False)
+    unique_idx = not df_cum.index.has_duplicates
+
+    net_dd: list[object] = [np.nan] * top
+    peak_strs: list[object] = [np.nan] * top
+    valley_strs: list[object] = [np.nan] * top
+    rec_strs: list[object] = [np.nan] * top
+    durations: list[object] = [np.nan] * top
+
+    for i, (peak, valley, recovery, p_orig, v_orig) in enumerate(dd_with_pos):
+        peak_strs[i] = pd.to_datetime(peak).strftime("%Y-%m-%d")
+        valley_strs[i] = pd.to_datetime(valley).strftime("%Y-%m-%d")
+        if pd.isnull(recovery):
+            durations[i] = np.nan
+            rec_strs[i] = recovery
+        else:
+            durations[i] = _inclusive_business_days(peak, recovery)
+            rec_strs[i] = pd.to_datetime(recovery).strftime("%Y-%m-%d")
+
+        if unique_idx and p_orig >= 0:
+            p_val = cum_arr[p_orig]
+            v_val = cum_arr[v_orig]
+            net_dd[i] = ((p_val - v_val) / p_val) * 100.0
+        else:
+            net_dd[i] = ((df_cum.loc[peak] - df_cum.loc[valley]) / df_cum.loc[peak]) * 100  # type: ignore[union-attr]
+
+    return pd.DataFrame(
+        {
+            "Net drawdown in %": pd.Series(net_dd, index=range(top), dtype=object),
+            "Peak date": pd.to_datetime(pd.Series(peak_strs, index=range(top), dtype=object)),
+            "Valley date": pd.to_datetime(pd.Series(valley_strs, index=range(top), dtype=object)),
+            "Recovery date": pd.to_datetime(pd.Series(rec_strs, index=range(top), dtype=object)),
+            "Duration": pd.Series(durations, index=range(top), dtype=object),
+        },
         index=list(range(top)),
-        columns=[
-            "Net drawdown in %",
-            "Peak date",
-            "Valley date",
-            "Recovery date",
-            "Duration",
-        ],
     )
-
-    for i, (peak, valley, recovery) in enumerate(drawdown_periods):
-        if pd.isnull(recovery):
-            df_drawdowns.loc[i, "Duration"] = np.nan
-        else:
-            df_drawdowns.loc[i, "Duration"] = len(pd.date_range(peak, recovery, freq="B"))
-
-        df_drawdowns.loc[i, "Peak date"] = pd.to_datetime(peak).strftime("%Y-%m-%d")
-        df_drawdowns.loc[i, "Valley date"] = pd.to_datetime(valley).strftime("%Y-%m-%d")
-
-        if pd.isnull(recovery):
-            df_drawdowns.loc[i, "Recovery date"] = recovery
-        else:
-            df_drawdowns.loc[i, "Recovery date"] = pd.to_datetime(recovery).strftime("%Y-%m-%d")
-
-        df_drawdowns.loc[i, "Net drawdown in %"] = ((df_cum.loc[peak] - df_cum.loc[valley]) / df_cum.loc[peak]) * 100  # type: ignore[union-attr]
-
-    df_drawdowns["Peak date"] = pd.to_datetime(df_drawdowns["Peak date"])
-    df_drawdowns["Valley date"] = pd.to_datetime(df_drawdowns["Valley date"])
-    df_drawdowns["Recovery date"] = pd.to_datetime(df_drawdowns["Recovery date"])
-
-    return df_drawdowns
 
 
 def get_max_drawdown_period(

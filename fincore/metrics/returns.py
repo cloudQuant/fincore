@@ -222,23 +222,36 @@ def aggregate_returns(
             f"aggregate_returns requires returns with a DatetimeIndex, got {type(returns.index).__name__} instead."
         )
 
+    idx = returns.index
     if convert_to == WEEKLY:
         if week_year == "calendar":
-            grouping = [lambda dt: dt.year, lambda dt: dt.isocalendar()[1]]
+            iso = idx.isocalendar()
+            keys: list[np.ndarray] = [idx.year.to_numpy(dtype=np.int64), iso["week"].to_numpy(dtype=np.int64)]
         elif week_year == "iso":
-            grouping = [lambda dt: dt.isocalendar().year, lambda dt: dt.isocalendar().week]
+            iso = idx.isocalendar()
+            keys = [iso["year"].to_numpy(dtype=np.int64), iso["week"].to_numpy(dtype=np.int64)]
         else:
             raise ValueError("week_year must be 'calendar' or 'iso'")
     elif convert_to == MONTHLY:
-        grouping = [lambda dt: dt.year, lambda dt: dt.month]
+        keys = [idx.year.to_numpy(dtype=np.int64), idx.month.to_numpy(dtype=np.int64)]
     elif convert_to == QUARTERLY:
-        grouping = [lambda dt: dt.year, lambda dt: math.ceil(dt.month / 3.0)]
+        keys = [idx.year.to_numpy(dtype=np.int64), ((idx.month.to_numpy(dtype=np.int64) - 1) // 3) + 1]
     elif convert_to == YEARLY:
-        grouping = [lambda dt: dt.year]
+        keys = [idx.year.to_numpy(dtype=np.int64)]
     else:
         raise ValueError(f"convert_to must be {WEEKLY}, {MONTHLY}, {QUARTERLY} or {YEARLY}")
 
-    return returns.groupby(grouping).apply(cumulate_returns)
+    if len(returns) == 0:
+        return returns.groupby(keys).apply(cumulate_returns)
+
+    arr = returns.to_numpy(dtype=float, copy=False)
+    clean = np.where(np.isnan(arr), 0.0, arr)
+    if np.all(np.isfinite(clean)) and np.all(clean > -1.0):
+        log_s = pd.Series(np.log1p(clean), index=idx, name=returns.name)
+        grouped_sum = log_s.groupby(keys[0] if len(keys) == 1 else keys, sort=True).sum()
+        return cast("pd.Series", np.expm1(grouped_sum))
+
+    return returns.groupby(keys[0] if len(keys) == 1 else keys, sort=True).apply(cumulate_returns)
 
 
 def normalize(
