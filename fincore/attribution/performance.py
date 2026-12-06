@@ -40,53 +40,11 @@ __all__ = [
 ]
 
 
-def perf_attrib_core(
+def _perf_attrib_from_exposures(
     returns: pd.Series,
-    positions: pd.Series | pd.DataFrame,
     factor_returns: pd.DataFrame,
-    factor_loadings: pd.DataFrame,
+    risk_exposures_portfolio: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Core performance attribution computation.
-
-    Computes risk exposures and performance attribution by factor.
-
-    Parameters
-    ----------
-    returns : pd.Series
-        Daily returns of the strategy, noncumulative.
-    positions : pd.Series or pd.DataFrame
-        Daily position values with MultiIndex (dt, ticker).
-    factor_returns : pd.DataFrame
-        Daily factor returns with dates as index and factors as columns.
-    factor_loadings : pd.DataFrame
-        Factor loadings with MultiIndex (dt, ticker) and factors as columns.
-
-    Returns
-    -------
-    tuple
-        (risk_exposures_portfolio, perf_attribution) - Risk exposures over
-        time and performance attribution data.
-    """
-    if positions is None:
-        raise ValueError("Either provide positions or set positions data")
-    if factor_returns is None:
-        raise ValueError("Either provide factor_returns or set factor_returns/benchmark_rets")
-    if factor_loadings is None:
-        raise ValueError("Either provide factor_loadings or set factor_loadings data")
-
-    returns = returns.copy()
-    factor_returns = factor_returns.copy()
-    factor_loadings = factor_loadings.copy()
-    if isinstance(factor_loadings.index, pd.MultiIndex):
-        factor_loadings.index = factor_loadings.index.set_names(["dt", "ticker"])
-    positions = positions.copy()
-    if isinstance(positions.index, pd.MultiIndex):
-        positions.index = positions.index.set_names(["dt", "ticker"])
-
-    risk_exposures_portfolio = compute_exposures_internal(
-        positions=positions,
-        factor_loadings=factor_loadings,
-    )
     risk_exposures_portfolio = risk_exposures_portfolio.loc[risk_exposures_portfolio.notna().any(axis="columns")]
     common_dates = returns.index.intersection(factor_returns.index, sort=False)
     common_dates = common_dates.intersection(risk_exposures_portfolio.index, sort=False).sort_values()
@@ -122,8 +80,40 @@ def perf_attrib_core(
     )
 
     perf_attribution = pd.concat([perf_attrib_by_factor, returns_df], axis="columns", sort=False)
-
     return risk_exposures_portfolio, perf_attribution
+
+
+def perf_attrib_core(
+    returns: pd.Series,
+    positions: pd.Series | pd.DataFrame,
+    factor_returns: pd.DataFrame,
+    factor_loadings: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Core performance attribution computation.
+
+    Computes risk exposures and performance attribution by factor.
+    """
+    if positions is None:
+        raise ValueError("Either provide positions or set positions data")
+    if factor_returns is None:
+        raise ValueError("Either provide factor_returns or set factor_returns/benchmark_rets")
+    if factor_loadings is None:
+        raise ValueError("Either provide factor_loadings or set factor_loadings data")
+
+    returns = returns.copy()
+    factor_returns = factor_returns.copy()
+    factor_loadings = factor_loadings.copy()
+    if isinstance(factor_loadings.index, pd.MultiIndex):
+        factor_loadings.index = factor_loadings.index.set_names(["dt", "ticker"])
+    positions = positions.copy()
+    if isinstance(positions.index, pd.MultiIndex):
+        positions.index = positions.index.set_names(["dt", "ticker"])
+
+    risk_exposures_portfolio = compute_exposures_internal(
+        positions=positions,
+        factor_loadings=factor_loadings,
+    )
+    return _perf_attrib_from_exposures(returns, factor_returns, risk_exposures_portfolio)
 
 
 def _date_index(value: pd.Series | pd.DataFrame) -> pd.Index:
@@ -148,10 +138,12 @@ def _normalize_attribution_index(
     value: pd.Series | pd.DataFrame,
     normalize_tz: str | None,
 ) -> pd.Series | pd.DataFrame:
+    if isinstance(value.index, pd.MultiIndex) and value.index.has_duplicates:
+        raise DataAlignmentError("duplicate attribution labels are ambiguous")
+    if normalize_tz is None:
+        return value.copy(deep=False)
     result = value.copy()
     if isinstance(result.index, pd.MultiIndex):
-        if result.index.has_duplicates:
-            raise DataAlignmentError("duplicate attribution labels are ambiguous")
         arrays = [
             _normalize_date_index(result.index.get_level_values(0), normalize_tz),
             *[result.index.get_level_values(level) for level in range(1, result.index.nlevels)],
@@ -205,10 +197,15 @@ def _align_attribution_dates(
     *,
     policy: AlignmentPolicy,
     normalize_tz: str | None,
+    _already_normalized: bool = False,
 ) -> tuple[pd.Series, pd.Series | pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    normalized = tuple(
-        _normalize_attribution_index(value, normalize_tz)
-        for value in (returns, positions, factor_returns, factor_loadings)
+    normalized = (
+        (returns, positions, factor_returns, factor_loadings)
+        if _already_normalized and normalize_tz is None
+        else tuple(
+            _normalize_attribution_index(value, normalize_tz)
+            for value in (returns, positions, factor_returns, factor_loadings)
+        )
     )
     date_carriers = tuple(_date_completeness(value) for value in normalized)
     aligned_carriers = align_time_series(
@@ -226,24 +223,34 @@ def compute_exposures_internal(
     positions: pd.Series | pd.DataFrame,
     factor_loadings: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Compute exposures from positions and factor loadings.
-
-    Parameters
-    ----------
-    positions : pd.Series or pd.DataFrame
-        Daily position values with MultiIndex (dt, ticker).
-    factor_loadings : pd.DataFrame
-        Factor loadings with MultiIndex (dt, ticker) and factors as columns.
-
-    Returns
-    -------
-    pd.DataFrame
-        Portfolio risk exposures by factor and date.
-    """
+    """Compute exposures from positions and factor loadings."""
     if positions is None:
         raise ValueError("Either provide positions or set positions data")
     if factor_loadings is None:
         raise ValueError("Either provide factor_loadings or set factor_loadings data")
+
+    if (
+        isinstance(positions, pd.Series)
+        and isinstance(positions.index, pd.MultiIndex)
+        and isinstance(factor_loadings.index, pd.MultiIndex)
+        and factor_loadings.index.nlevels == 2
+        and positions.index.nlevels == 2
+        and "dt" in factor_loadings.index.names
+        and factor_loadings.index.names[0] == "dt"
+        and positions.index.is_unique
+        and factor_loadings.index.is_unique
+    ):
+        if factor_loadings.index.equals(positions.index):
+            pos_arr = positions.to_numpy(dtype=float, copy=False)
+            prod = factor_loadings.to_numpy(dtype=float, copy=False) * pos_arr[:, None]
+            dt_idx = pd.Index(factor_loadings.index.get_level_values(0), name="dt")
+            return pd.DataFrame(prod, index=dt_idx, columns=factor_loadings.columns).groupby(level=0).sum(min_count=1)
+        if positions.index.isin(factor_loadings.index).all():
+            pos_arr = positions.reindex(factor_loadings.index).to_numpy(dtype=float, copy=False)
+            prod = factor_loadings.to_numpy(dtype=float, copy=False) * pos_arr[:, None]
+            dt_idx = pd.Index(factor_loadings.index.get_level_values(0), name="dt")
+            return pd.DataFrame(prod, index=dt_idx, columns=factor_loadings.columns).groupby(level=0).sum(min_count=1)
+
     risk_exposures = factor_loadings.multiply(positions, axis="index")
     return risk_exposures.groupby(level="dt").sum(min_count=1)
 
@@ -260,31 +267,7 @@ def perf_attrib(
     alignment: AlignmentPolicy = "inner",
     normalize_tz: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Calculate performance attribution.
-
-    Parameters
-    ----------
-    returns : pd.Series
-        Daily returns of the strategy, noncumulative.
-    positions : pd.Series or pd.DataFrame, optional
-        Daily position values. If DataFrame, columns are tickers.
-    factor_returns : pd.DataFrame, optional
-        Daily factor returns.
-    factor_loadings : pd.DataFrame, optional
-        Factor loadings with MultiIndex (dt, ticker).
-    transactions : pd.DataFrame, optional
-        Transaction data for turnover checks.
-    pos_in_dollars : bool, optional
-        If True, positions are in dollars (default True).
-    regression_style : str, optional
-        Regression style for attribution (default "OLS").
-
-    Returns
-    -------
-    tuple of (pd.DataFrame, pd.DataFrame)
-        (risk_exposures, perf_attrib_data) - risk exposures portfolio and
-        performance attribution data.
-    """
+    """Calculate performance attribution."""
     if positions is None or factor_returns is None or factor_loadings is None:
         raise ValueError("positions, factor_returns, and factor_loadings are required")
     if regression_style != "OLS":
@@ -294,7 +277,6 @@ def perf_attrib(
         _normalize_attribution_index(value, normalize_tz)
         for value in (returns, positions, factor_returns, factor_loadings)
     )
-    # _normalize_attribution_index preserves each input's container type.
     returns = cast("pd.Series", normalized[0])
     positions = cast("pd.Series | pd.DataFrame", normalized[1])
     factor_returns = cast("pd.DataFrame", normalized[2])
@@ -313,9 +295,9 @@ def perf_attrib(
             factor_loadings,
             policy=alignment,
             normalize_tz=None,
+            _already_normalized=True,
         )
 
-    # Align data and warn about missing values
     (returns, positions, factor_returns, factor_loadings) = align_and_warn(
         returns,
         positions,
@@ -332,11 +314,18 @@ def perf_attrib(
         factor_loadings,
         policy=alignment,
         normalize_tz=None,
+        _already_normalized=True,
     )
 
-    # Stack positions if needed (convert from DataFrame to Series with MultiIndex)
     if not isinstance(positions, pd.Series):
         positions = normalize_and_stack_positions(positions, pos_in_dollars=pos_in_dollars)
+    elif isinstance(positions.index, pd.MultiIndex):
+        positions = positions.copy(deep=False)
+        positions.index = positions.index.set_names(["dt", "ticker"])
+
+    if isinstance(factor_loadings.index, pd.MultiIndex) and factor_loadings.index.names != ["dt", "ticker"]:
+        factor_loadings = factor_loadings.copy(deep=False)
+        factor_loadings.index = factor_loadings.index.set_names(["dt", "ticker"])
 
     preview_exposures = compute_exposures_internal(positions, factor_loadings)
     usable_dates = preview_exposures.index[preview_exposures.notna().any(axis="columns")]
@@ -344,15 +333,10 @@ def perf_attrib(
         raise DataAlignmentError("performance attribution has no dates with usable ticker coverage")
     if alignment == "strict" and not returns.index.equals(usable_dates):
         raise DataAlignmentError("strict attribution requires usable ticker coverage on every date")
+
     returns = returns.loc[returns.index.intersection(usable_dates, sort=False)]
     factor_returns = factor_returns.loc[factor_returns.index.intersection(usable_dates, sort=False)]
-    positions = _select_attribution_dates(positions, usable_dates)
-    # _select_attribution_dates preserves DataFrame containers for DataFrames.
-    factor_loadings = cast("pd.DataFrame", _select_attribution_dates(factor_loadings, usable_dates))
-
-    risk_exposures, perf_attrib_data = perf_attrib_core(returns, positions, factor_returns, factor_loadings)
-
-    return risk_exposures, perf_attrib_data
+    return _perf_attrib_from_exposures(returns, factor_returns, preview_exposures.loc[usable_dates])
 
 
 def normalize_and_stack_positions(

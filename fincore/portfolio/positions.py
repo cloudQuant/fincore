@@ -109,19 +109,54 @@ def get_max_median_position_concentration(positions: pd.DataFrame) -> pd.DataFra
         Columns are the max long, max short, median long, and median short
         position concentrations. Rows are time periods.
     """
-    expos = get_percent_alloc(positions)
-    expos = expos.drop("cash", axis=1, errors="ignore")
+    assets = positions.drop("cash", axis=1, errors="ignore")
+    n_rows, n_cols = assets.shape
+    if n_rows == 0 or n_cols == 0:
+        return pd.DataFrame(
+            {
+                "max_long": np.nan,
+                "median_long": np.nan,
+                "median_short": np.nan,
+                "max_short": np.nan,
+            },
+            index=positions.index,
+            dtype=float,
+        )
 
-    longs = expos.where(expos > 0)
-    shorts = expos.where(expos < 0)
+    row_sum = positions.sum(axis=1).to_numpy(dtype=float, copy=False)
+    arr = assets.to_numpy(dtype=float, copy=False)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        expos_arr = arr / row_sum[:, None]
+        expos_arr = np.where(np.isfinite(expos_arr), expos_arr, np.nan)
+        long_arr = np.where(expos_arr > 0.0, expos_arr, np.nan)
+        short_arr = np.where(expos_arr < 0.0, expos_arr, np.nan)
 
-    alloc_summary = pd.DataFrame()
-    alloc_summary["max_long"] = longs.max(axis=1)
-    alloc_summary["median_long"] = longs.median(axis=1)
-    alloc_summary["median_short"] = shorts.median(axis=1)
-    alloc_summary["max_short"] = shorts.min(axis=1)
+    max_long = np.full(n_rows, np.nan, dtype=float)
+    median_long = np.full(n_rows, np.nan, dtype=float)
+    median_short = np.full(n_rows, np.nan, dtype=float)
+    max_short = np.full(n_rows, np.nan, dtype=float)
 
-    return alloc_summary
+    has_long = ~np.isnan(long_arr).all(axis=1)
+    if has_long.any():
+        long_valid = long_arr[has_long]
+        max_long[has_long] = np.nanmax(long_valid, axis=1)
+        median_long[has_long] = np.nanmedian(long_valid, axis=1)
+
+    has_short = ~np.isnan(short_arr).all(axis=1)
+    if has_short.any():
+        short_valid = short_arr[has_short]
+        median_short[has_short] = np.nanmedian(short_valid, axis=1)
+        max_short[has_short] = np.nanmin(short_valid, axis=1)
+
+    return pd.DataFrame(
+        {
+            "max_long": max_long,
+            "median_long": median_long,
+            "median_short": median_short,
+            "max_short": max_short,
+        },
+        index=positions.index,
+    )
 
 
 def extract_pos(positions: pd.DataFrame, cash: pd.Series) -> pd.DataFrame:
