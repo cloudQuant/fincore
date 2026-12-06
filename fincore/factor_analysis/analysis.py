@@ -364,14 +364,24 @@ def _group_analysis(
     long_short: bool,
     equal_weight: bool,
     lags: tuple[int, ...],
+    group_data: pd.DataFrame | None = None,
+    precomputed_ic: pd.DataFrame | None = None,
 ) -> FactorGroupAnalysis:
     """Compute the strongly typed, renderer-ready model for one named group."""
 
-    group_data = factor_data.loc[factor_data["group"] == group].copy(deep=True)
+    if group_data is None:
+        group_data = factor_data.loc[factor_data["group"] == group].copy(deep=True)
     weights = performance.factor_weights(group_data, demeaned=long_short, equal_weight=equal_weight)
-    returns = performance.factor_returns(group_data, demeaned=long_short, equal_weight=equal_weight)
+    returns = performance.factor_returns(
+        group_data,
+        demeaned=long_short,
+        equal_weight=equal_weight,
+        weights=weights,
+    )
     mean_returns, std_error = performance.mean_return_by_quantile(group_data, demeaned=long_short)
-    information = performance.factor_information_coefficient(group_data)
+    information = (
+        precomputed_ic if precomputed_ic is not None else performance.factor_information_coefficient(group_data)
+    )
     turnover = _quantile_turnover_tables(group_data, lags)
     return FactorGroupAnalysis(
         group=group,
@@ -632,13 +642,26 @@ def _analyze_factor(
 
     grouped: dict[Hashable, FactorGroupAnalysis] = {}
     if effective_by_group:
-        for group in sorted(analysis_data["group"].dropna().unique().tolist(), key=repr):
-            grouped[cast("Hashable", group)] = _group_analysis(
+        non_null_groups = analysis_data.loc[analysis_data["group"].notna()]
+        group_frames: dict[Hashable, pd.DataFrame] = {
+            cast("Hashable", grp): sub.copy(deep=True)
+            for grp, sub in non_null_groups.groupby("group", observed=True, sort=False)
+        }
+        can_slice_grouped_ic = not group_neutral and not isinstance(analysis_data["group"].dtype, pd.CategoricalDtype)
+        for group in sorted(group_frames, key=repr):
+            precomputed_ic = (
+                information.xs(group, level="group").copy(deep=True)
+                if can_slice_grouped_ic and not information.empty
+                else None
+            )
+            grouped[group] = _group_analysis(
                 analysis_data,
-                cast("Hashable", group),
+                group,
                 long_short=long_short,
                 equal_weight=equal_weight,
                 lags=lags,
+                group_data=group_frames[group],
+                precomputed_ic=precomputed_ic,
             )
 
     event_model, event_input_snapshot = _event_model(

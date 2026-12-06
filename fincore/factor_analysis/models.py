@@ -2961,9 +2961,60 @@ def fingerprint_value(value: object) -> str:
     return digest.hexdigest()
 
 
+def _dtype_is_immutable_for_fast_copy(dtype: object) -> bool:
+    if isinstance(dtype, (pd.StringDtype, pd.DatetimeTZDtype)):
+        return True
+    if isinstance(dtype, pd.CategoricalDtype):
+        return _index_is_immutable_for_fast_copy(dtype.categories)
+    return isinstance(dtype, np.dtype) and not dtype.hasobject and dtype.fields is None and dtype.subdtype is None
+
+
+def _index_is_immutable_for_fast_copy(index: pd.Index) -> bool:
+    idx_type = type(index)
+    if idx_type in (pd.RangeIndex, pd.DatetimeIndex, pd.TimedeltaIndex):
+        return index.name is None or type(index.name) in (str, int)
+    if idx_type is pd.MultiIndex:
+        return all(name is None or type(name) in (str, int) for name in index.names) and all(
+            _index_is_immutable_for_fast_copy(level) for level in index.levels
+        )
+    if idx_type is pd.CategoricalIndex:
+        return (index.name is None or type(index.name) in (str, int)) and _index_is_immutable_for_fast_copy(
+            index.categories
+        )
+    if idx_type is pd.Index:
+        if not (index.name is None or type(index.name) in (str, int)):
+            return False
+        if _dtype_is_immutable_for_fast_copy(index.dtype):
+            return True
+        if index.dtype == np.dtype(object) and len(index) <= 1024:
+            return all(type(item) in (str, int) for item in index._values)
+    return False
+
+
+def _can_fast_copy_pandas(value: pd.Series | pd.DataFrame) -> bool:
+    val_type = type(value)
+    if val_type is pd.Series:
+        return (
+            not value.attrs
+            and _dtype_is_immutable_for_fast_copy(value.dtype)
+            and (value.name is None or type(value.name) in (str, int))
+            and _index_is_immutable_for_fast_copy(value.index)
+        )
+    if val_type is pd.DataFrame:
+        return (
+            not value.attrs
+            and _index_is_immutable_for_fast_copy(value.index)
+            and _index_is_immutable_for_fast_copy(value.columns)
+            and all(_dtype_is_immutable_for_fast_copy(dt_item) for dt_item in value.dtypes)
+        )
+    return False
+
+
 def snapshot_pandas(value: pd.Series | pd.DataFrame) -> pd.Series | pd.DataFrame:
     """Take an owned recursive pandas snapshot, including object-dtype cells."""
 
+    if _can_fast_copy_pandas(value):
+        return value.copy(deep=True)
     try:
         snapshot = pickle.loads(pickle.dumps(value, protocol=5))  # nosec B301 # same-process round-trip snapshot
     except (AttributeError, pickle.PickleError, TypeError, ValueError) as error:
