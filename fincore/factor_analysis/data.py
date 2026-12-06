@@ -170,7 +170,10 @@ def compute_forward_returns(
             "The timezone of 'factor' is not the same as the timezone of 'prices'. "
             "See the pandas methods tz_localize and tz_convert."
         )
-    if not periods or any(not isinstance(period, (int, np.integer)) or int(period) <= 0 for period in periods):
+    if not periods or any(
+        isinstance(period, (bool, np.bool_)) or not isinstance(period, (int, np.integer)) or int(period) <= 0
+        for period in periods
+    ):
         raise ValueError("periods must contain positive integers")
 
     calendar = infer_trading_calendar(factor_dates, prices_index)
@@ -192,7 +195,11 @@ def compute_forward_returns(
         base_returns = selected_prices.pct_change(raw_period if cumulative_returns else 1, fill_method=None)
         forward = base_returns.shift(-raw_period).reindex(shared_dates)
         if filter_zscore is not None:
-            if not isinstance(filter_zscore, (int, float, np.number)) or not np.isfinite(filter_zscore):
+            if (
+                isinstance(filter_zscore, (bool, np.bool_))
+                or not isinstance(filter_zscore, (int, float, np.number))
+                or not np.isfinite(filter_zscore)
+            ):
                 raise ValueError("filter_zscore must be a finite number or None")
             mean = forward.mean(axis=0)
             standard_deviation = forward.std(axis=0)
@@ -255,10 +262,12 @@ def quantize_factor(
         raise ValueError("Either quantiles or bins should be provided")
     zero_aware_bucket = quantiles if quantiles is not None else bins
     if zero_aware:
-        if not isinstance(zero_aware_bucket, int):
+        if isinstance(zero_aware_bucket, (bool, np.bool_)) or not isinstance(zero_aware_bucket, int):
             raise ValueError("zero_aware should only be True when quantiles or bins is an integer")
         if zero_aware_bucket < 2:
             raise ValueError("zero_aware requires at least two quantiles or bins")
+    if isinstance(quantiles, (bool, np.bool_)) or isinstance(bins, (bool, np.bool_)):
+        raise ValueError("quantiles and bins must not be booleans")
     if by_group and "group" not in factor_data.columns:
         raise ValueError("factor_data must contain a 'group' column when by_group=True")
 
@@ -351,7 +360,11 @@ def _prepare_from_forward_returns(
 ) -> PreparedFactorData:
     """Internal shared cleaner for direct and price-derived public pathways."""
 
-    if not isinstance(max_loss, (int, float)) or not 0 <= float(max_loss) <= 1:
+    if (
+        isinstance(max_loss, (bool, np.bool_))
+        or not isinstance(max_loss, (int, float))
+        or not 0 <= float(max_loss) <= 1
+    ):
         raise ValueError("max_loss must be a number between 0 and 1")
     factor_copy = _require_factor_series(factor)
     if not isinstance(forward_returns, pd.DataFrame) or not isinstance(forward_returns.index, pd.MultiIndex):
@@ -467,7 +480,11 @@ def prepare_factor_data_by_horizon(
     source-shaped option.
     """
 
-    if not isinstance(max_loss, (int, float)) or not 0 <= float(max_loss) <= 1:
+    if (
+        isinstance(max_loss, (bool, np.bool_))
+        or not isinstance(max_loss, (int, float))
+        or not 0 <= float(max_loss) <= 1
+    ):
         raise ValueError("max_loss must be a number between 0 and 1")
     if filter_zscore is not None:
         raise ValueError("per-horizon factor preparation does not allow full-sample filter_zscore")

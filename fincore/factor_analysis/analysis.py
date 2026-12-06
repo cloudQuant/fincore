@@ -288,7 +288,12 @@ def _event_model(
     if event_before is None or event_after is None:
         return None, returns_snapshot
     if not allow_legacy_event_windows and (
-        not isinstance(event_before, int) or not isinstance(event_after, int) or event_before < 0 or event_after < 0
+        isinstance(event_before, bool)
+        or isinstance(event_after, bool)
+        or not isinstance(event_before, int)
+        or not isinstance(event_after, int)
+        or event_before < 0
+        or event_after < 0
     ):
         raise ValueError("event_before and event_after must be non-negative integers")
     demean_by = factor_data["factor_quantile"] if long_short else None
@@ -416,7 +421,9 @@ def _analyze_factor(
     aggregations = _normalize_time_aggregation(time_aggregation)
     if not isinstance(portfolio_benchmark_period, str):
         raise TypeError("portfolio_benchmark_period must be a string")
-    if portfolio_capital is not None and not isinstance(portfolio_capital, (int, float)):
+    if portfolio_capital is not None and (
+        isinstance(portfolio_capital, (bool, np.bool_)) or not isinstance(portfolio_capital, (int, float))
+    ):
         raise TypeError("portfolio_capital must be a number or None")
 
     normalized_event_before = event_before

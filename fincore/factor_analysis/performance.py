@@ -296,7 +296,7 @@ def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1
         raise TypeError("quantile_factor must be a pandas Series")
     if not isinstance(quantile_factor.index, pd.MultiIndex) or quantile_factor.index.nlevels != 2:
         raise ValueError("quantile_factor must use a two-level (date, asset) MultiIndex")
-    if not isinstance(period, int) or period <= 0:
+    if isinstance(period, bool) or not isinstance(period, int) or period <= 0:
         raise ValueError("period must be a positive integer")
     copied = quantile_factor.copy(deep=True)
     copied.index = copied.index.set_names(("date", "asset"))
@@ -327,7 +327,7 @@ def quantile_turnover(quantile_factor: pd.Series, quantile: int, period: int = 1
 def factor_rank_autocorrelation(factor_data: pd.DataFrame, period: int = 1) -> pd.Series:
     """Compute cross-sectional rank autocorrelation after a date-period shift."""
 
-    if not isinstance(period, int) or period <= 0:
+    if isinstance(period, bool) or not isinstance(period, int) or period <= 0:
         raise ValueError("period must be a positive integer")
     copied = _copy_factor_data(factor_data)
     ranks = copied["factor"].groupby(level="date", observed=False, sort=True).rank()
@@ -525,7 +525,14 @@ def _common_start_returns(
             after = operator.index(after)
         except TypeError as error:
             raise ValueError("before and after must be non-negative integers") from error
-    elif not isinstance(before, int) or not isinstance(after, int) or before < 0 or after < 0:
+    elif (
+        isinstance(before, bool)
+        or isinstance(after, bool)
+        or not isinstance(before, int)
+        or not isinstance(after, int)
+        or before < 0
+        or after < 0
+    ):
         raise ValueError("before and after must be non-negative integers")
     factor_copy = _event_factor_copy(factor)
     if not isinstance(returns, pd.DataFrame):
@@ -638,6 +645,15 @@ def _average_cumulative_return_by_quantile(
             periods_after = operator.index(periods_after)
         except TypeError as error:
             raise ValueError("before and after must be non-negative integers") from error
+    elif (
+        isinstance(periods_before, bool)
+        or isinstance(periods_after, bool)
+        or not isinstance(periods_before, int)
+        or not isinstance(periods_after, int)
+        or periods_before < 0
+        or periods_after < 0
+    ):
+        raise ValueError("before and after must be non-negative integers")
     data = _event_factor_copy(factor_data)
     if not isinstance(data, pd.DataFrame) or "factor_quantile" not in data.columns:
         raise ValueError("factor_data must contain a 'factor_quantile' column")

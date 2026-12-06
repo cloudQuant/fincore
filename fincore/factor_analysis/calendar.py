@@ -266,7 +266,7 @@ def backshift_returns_series(series: pd.Series, N: int) -> pd.Series:
 
     if not isinstance(series, pd.Series) or not isinstance(series.index, pd.MultiIndex) or series.index.nlevels != 2:
         raise ValueError("series must use a two-level MultiIndex")
-    if not isinstance(N, int) or N <= 0:
+    if isinstance(N, bool) or not isinstance(N, int) or N <= 0:
         raise ValueError("N must be a positive integer")
     index = series.index
     date_levels, asset_levels = index.levels

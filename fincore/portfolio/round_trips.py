@@ -347,24 +347,29 @@ def add_closing_transactions(positions, transactions):
     # Add closing transactions one second after the close to be sure
     # they don't conflict with other transactions executed at that time.
     end_dt = open_pos.name + pd.Timedelta(seconds=1)
+    symbol_amounts = (
+        transactions.groupby("symbol", sort=False)["amount"].sum() if not transactions.empty else pd.Series(dtype=float)
+    )
+    closing_rows: list[dict[str, object]] = []
 
     for sym, ending_val in open_pos.items():
-        txn_sym = transactions[transactions.symbol == sym]
-
-        ending_amount = txn_sym.amount.sum()
+        ending_amount = float(symbol_amounts.get(sym, 0.0))
 
         if abs(ending_amount) < 1e-6:
             continue
 
         ending_price = ending_val / ending_amount
-        closing_txn = {
-            "symbol": sym,
-            "amount": -ending_amount,
-            "price": ending_price,
-        }
+        closing_rows.append(
+            {
+                "symbol": sym,
+                "amount": -ending_amount,
+                "price": ending_price,
+            }
+        )
 
-        closing_txn = pd.DataFrame(closing_txn, index=[end_dt])
-        closed_txns = pd.concat([closed_txns, closing_txn], ignore_index=False)
+    if closing_rows:
+        closing_df = pd.DataFrame(closing_rows, index=[end_dt] * len(closing_rows))
+        closed_txns = pd.concat([closed_txns, closing_df], ignore_index=False)
 
     return closed_txns[closed_txns.amount != 0]
 
