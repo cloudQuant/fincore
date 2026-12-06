@@ -9,22 +9,20 @@ import pandas as pd
 
 from fincore.exceptions import InputContractError
 from fincore.metrics.alpha_beta import alpha_beta
+from fincore.metrics.basic import annualization_factor
 from fincore.metrics.drawdown import gen_drawdown_table, max_drawdown
 from fincore.metrics.frequencies import ANNUALIZATION_FACTORS
 from fincore.metrics.ratios import (
-    calmar_ratio,
     down_capture,
     information_ratio,
     omega_ratio,
-    sharpe_ratio,
     sortino_ratio,
     stability_of_timeseries,
     up_capture,
 )
-from fincore.metrics.returns import aggregate_returns, cum_returns, cum_returns_final
-from fincore.metrics.risk import annual_volatility, tail_ratio, tracking_error, value_at_risk
-from fincore.metrics.rolling import rolling_beta, rolling_sharpe, rolling_volatility
-from fincore.metrics.yearly import annual_return
+from fincore.metrics.returns import aggregate_returns, cum_returns
+from fincore.metrics.risk import tracking_error
+from fincore.metrics.rolling import rolling_beta
 from fincore.portfolio.positions import gross_lev
 from fincore.portfolio.transactions import get_turnover
 from fincore.report.models import ReportDocument, ReportSection
@@ -115,19 +113,53 @@ def _safe_metric(function: Callable[..., Any], *args: Any, **kwargs: Any) -> flo
         return float("nan")
 
 
-def _performance_metrics(returns: pd.Series, benchmark_returns: pd.Series | None, period: str) -> dict[str, float]:
+def _performance_metrics(
+    returns: pd.Series,
+    benchmark_returns: pd.Series | None,
+    period: str,
+    *,
+    cumulative: pd.Series,
+    ann_factor: float,
+    sqrt_ann: float,
+) -> dict[str, float]:
+    ret_arr = returns.to_numpy(dtype=np.float64, copy=False)
+    n_obs = len(ret_arr)
+    end_val = float(cumulative.iloc[-1])
+    cum_ret = end_val - 1.0
+    ann_ret = -1.0 if end_val <= 0.0 else float(end_val ** (ann_factor / n_obs) - 1.0)
+    mdd = _safe_metric(max_drawdown, returns)
+    if mdd < 0.0:
+        raw_calmar = ann_ret / abs(mdd)
+        calmar_val = float("nan") if np.isinf(raw_calmar) else float(raw_calmar)
+    else:
+        calmar_val = float("nan")
+
+    if n_obs >= 2:
+        mean_r = float(np.mean(ret_arr))
+        std_r = float(np.std(ret_arr, ddof=1))
+        ann_vol = std_r * sqrt_ann
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sharpe_val = float(np.divide(mean_r, std_r) * sqrt_ann)
+    else:
+        ann_vol = float("nan")
+        sharpe_val = float("nan")
+
+    p5, p95 = np.percentile(ret_arr, [5.0, 95.0])
+    var_val = float(p5)
+    tail_val = float("nan") if abs(p5) == 0.0 else float(abs(p95) / abs(p5))
+
     metrics = {
-        "annual_return": _safe_metric(annual_return, returns, period=period),
-        "cumulative_return": _safe_metric(cum_returns_final, returns),
-        "annual_volatility": _safe_metric(annual_volatility, returns, period=period),
-        "sharpe_ratio": _safe_metric(sharpe_ratio, returns, period=period),
-        "calmar_ratio": _safe_metric(calmar_ratio, returns, period=period),
+        "annual_return": ann_ret,
+        "cumulative_return": cum_ret,
+        "annual_volatility": ann_vol,
+        "sharpe_ratio": sharpe_val,
+        "calmar_ratio": calmar_val,
         "stability": _safe_metric(stability_of_timeseries, returns),
-        "max_drawdown": _safe_metric(max_drawdown, returns),
+        "max_drawdown": mdd,
         "omega_ratio": _safe_metric(omega_ratio, returns),
         "sortino_ratio": _safe_metric(sortino_ratio, returns, period=period),
-        "tail_ratio": _safe_metric(tail_ratio, returns),
-        "value_at_risk": _safe_metric(value_at_risk, returns),
+        "tail_ratio": tail_val,
+        "value_at_risk": var_val,
     }
     if benchmark_returns is not None:
         try:
@@ -198,10 +230,19 @@ def _portfolio_section(
 
 
 def _transactions_section(transactions: pd.DataFrame) -> ReportSection:
-    normalized = transactions.copy(deep=True)
-    normalized.index = pd.DatetimeIndex(normalized.index).normalize()
-    daily_count = normalized.groupby(level=0).size().astype(float)
-    daily_value = (normalized["amount"].abs() * normalized["price"]).groupby(level=0).sum()
+    norm_idx = pd.DatetimeIndex(transactions.index).normalize()
+    daily_count = pd.Series(1.0, index=norm_idx).groupby(level=0).sum()
+    daily_value = (
+        pd.Series(
+            (
+                transactions["amount"].to_numpy(dtype=float, copy=False).__abs__()
+                * transactions["price"].to_numpy(dtype=float, copy=False)
+            ),
+            index=norm_idx,
+        )
+        .groupby(level=0)
+        .sum()
+    )
     metrics: dict[str, int | float] = {
         "transaction_count": len(transactions),
         "trading_days": len(daily_count),
@@ -262,30 +303,36 @@ def build_portfolio_report(
             parameter="transactions",
         )
 
+    ann_factor = float(annualization_factor(period, None))
+    sqrt_ann = float(np.sqrt(ann_factor))
     cumulative = cast("pd.Series", cum_returns(validated_returns, starting_value=1.0))
-    drawdown_basis = cast("pd.Series", cum_returns(validated_returns, starting_value=0.0))
-    drawdown = (1.0 + drawdown_basis) / (1.0 + drawdown_basis).cummax() - 1.0
+    drawdown = cumulative / cumulative.cummax() - 1.0
+
+    rolling_std = validated_returns.rolling(window=rolling_window).std()
+    rolling_mean = validated_returns.rolling(window=rolling_window).mean()
+    rolling_vol_series = rolling_std * sqrt_ann
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rolling_sharpe_series = rolling_mean / rolling_std * sqrt_ann
+
     sections: list[ReportSection] = [
         ReportSection(
             key="performance",
             title="Performance",
-            metrics=_performance_metrics(validated_returns, validated_benchmark, period),
+            metrics=_performance_metrics(
+                validated_returns,
+                validated_benchmark,
+                period,
+                cumulative=cumulative,
+                ann_factor=ann_factor,
+                sqrt_ann=sqrt_ann,
+            ),
             tables={"drawdowns": gen_drawdown_table(validated_returns, top=5)},
             series={
                 "returns": validated_returns,
                 "cumulative_returns": cumulative,
                 "drawdown": drawdown,
-                "rolling_sharpe": cast(
-                    "pd.Series", rolling_sharpe(validated_returns, rolling_sharpe_window=rolling_window, period=period)
-                ),
-                "rolling_volatility": cast(
-                    "pd.Series",
-                    rolling_volatility(
-                        validated_returns,
-                        rolling_vol_window=rolling_window,
-                        period=period,
-                    ),
-                ),
+                "rolling_sharpe": rolling_sharpe_series,
+                "rolling_volatility": rolling_vol_series,
                 "monthly_returns": cast("pd.Series", aggregate_returns(validated_returns, "monthly")),
             },
             units={

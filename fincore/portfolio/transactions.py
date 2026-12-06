@@ -331,6 +331,60 @@ def map_transaction(txn: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fast_make_transaction_frame_from_df(transactions: pd.DataFrame) -> pd.DataFrame | None:
+    """Vectorized path for flat transaction DataFrames with Real numeric amount/price columns."""
+    if transactions.empty:
+        return pd.DataFrame(columns=TRANSACTION_COLUMNS, index=pd.DatetimeIndex([], name=None))
+
+    sid_col = transactions["sid"]
+    if bool(getattr(sid_col.dtype, "hasobject", False)) and any(isinstance(item, dict) for item in sid_col.array):
+        return None
+
+    amt_col = transactions["amount"]
+    price_col = transactions["price"]
+    for col in (amt_col, price_col):
+        if col.dtype == bool or col.dtype.kind not in ("i", "u", "f"):
+            return None
+        if col.dtype.kind == "f" and not bool(np.isfinite(col.to_numpy(copy=False)).all()):
+            return None
+
+    dt_raw = transactions["dt"]
+    if isinstance(dt_raw.dtype, pd.DatetimeTZDtype) or dt_raw.dtype.kind == "M":
+        dt_conv = dt_raw.reset_index(drop=True)
+    else:
+        try:
+            dt_conv = pd.to_datetime(dt_raw, errors="raise")
+        except (TypeError, ValueError):
+            return None
+        if bool(getattr(dt_conv.dtype, "hasobject", False)) or dt_conv.isna().any():
+            return None
+        dt_conv = dt_conv.reset_index(drop=True)
+    if dt_conv.isna().any():
+        return None
+
+    amt_arr = amt_col.to_numpy(copy=True)
+    price_arr = price_col.to_numpy(copy=True)
+    sym_col = transactions["symbol"] if "symbol" in transactions.columns else sid_col
+
+    frame = pd.DataFrame(
+        {
+            "dt": dt_conv,
+            "sid": sid_col.reset_index(drop=True).copy(deep=True),
+            "symbol": sym_col.reset_index(drop=True).copy(deep=True),
+            "amount": amt_arr,
+            "price": price_arr,
+            "order_id": transactions["order_id"].reset_index(drop=True).copy(deep=True),
+            "commission": transactions["commission"].reset_index(drop=True).copy(deep=True),
+            "txn_dollars": -amt_arr * price_arr,
+        },
+        columns=TRANSACTION_COLUMNS,
+    )
+    if not frame["dt"].is_monotonic_increasing:
+        frame = frame.sort_values("dt", kind="stable")
+    frame.index = pd.DatetimeIndex(frame["dt"], name=None)
+    return frame
+
+
 def make_transaction_frame(
     transactions: list[dict[str, Any]] | Mapping[Any, Any] | pd.DataFrame | pd.Series,
 ) -> pd.DataFrame:
@@ -349,20 +403,23 @@ def make_transaction_frame(
     from fincore.exceptions import ValidationError
 
     if isinstance(transactions, pd.DataFrame):
-        source = transactions.copy(deep=True)
-        if not source.columns.is_unique:
-            duplicates = source.columns[source.columns.duplicated()].tolist()
+        if not transactions.columns.is_unique:
+            duplicates = transactions.columns[transactions.columns.duplicated()].tolist()
             raise ValidationError(
                 "duplicate transaction columns are ambiguous",
                 param_name="transactions",
                 value=duplicates,
             )
-        missing = sorted(REQUIRED_TRANSACTION_FIELDS.difference(source.columns))
+        missing = sorted(REQUIRED_TRANSACTION_FIELDS.difference(transactions.columns))
         if missing:
             raise ValidationError(
                 f"transaction frame is missing required fields: {', '.join(missing)}",
                 param_name=missing[0],
             )
+        fast_frame = _fast_make_transaction_frame_from_df(transactions)
+        if fast_frame is not None:
+            return fast_frame
+        source = transactions.copy(deep=True)
         records: list[dict[str, Any]] = [cast("dict[str, Any]", record) for record in source.to_dict(orient="records")]
     else:
         records = []

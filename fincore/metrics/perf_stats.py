@@ -110,29 +110,49 @@ def perf_stats(
     """
     stats = OrderedDict()
 
-    # Pre-compute shared intermediate results
+    # Pre-compute shared intermediate results once instead of re-scanning per ratio
     mdd = max_drawdown(returns)
-    ann_ret = annual_return(returns, period=period)
+    cum_ret = cum_returns_final(returns, starting_value=0)
     ann_factor = annualization_factor(period, None)
+    if len(returns) < 1:
+        ann_ret: Any = np.nan
+    else:
+        ending_val = cum_ret + 1.0
+        ann_ret = -1.0 if ending_val <= 0 else float(ending_val ** (1.0 / (len(returns) / ann_factor)) - 1.0)
+
     returns_arr = np.asanyarray(returns)
     std_ret = nanstd(returns_arr, ddof=1, axis=0)
     mean_ret = nanmean(returns_arr, axis=0)
     sqrt_ann = np.sqrt(ann_factor)
 
+    if isinstance(mdd, (int, float, np.floating)) and mdd < 0:
+        calmar_val = ann_ret / abs(float(mdd))
+        calmar_val = np.nan if np.isinf(calmar_val) else calmar_val
+    else:
+        calmar_val = calmar_ratio(returns, period=period) if not isinstance(mdd, (int, float, np.floating)) else np.nan
+
+    if returns_arr.ndim == 1 and len(returns_arr) >= 1 and bool(np.isfinite(returns_arr).all()):
+        p5, p95 = np.percentile(returns_arr, [5.0, 95.0])
+        var_val = float(p5)
+        tail_val = np.nan if abs(p5) == 0.0 else float(abs(p95) / abs(p5))
+    else:
+        tail_val = tail_ratio(returns)
+        var_val = value_at_risk(returns)
+
     stats["Annual return"] = ann_ret
-    stats["Cumulative returns"] = cum_returns_final(returns, starting_value=0)
+    stats["Cumulative returns"] = cum_ret
     stats["Annual volatility"] = std_ret * sqrt_ann
     with np.errstate(divide="ignore", invalid="ignore"):
         stats["Sharpe ratio"] = (mean_ret / std_ret) * sqrt_ann if len(returns) >= 2 else np.nan
-    stats["Calmar ratio"] = calmar_ratio(returns, period=period)
+    stats["Calmar ratio"] = calmar_val
     stats["Stability"] = stability_of_timeseries(returns)
     stats["Max drawdown"] = mdd
     stats["Omega ratio"] = omega_ratio(returns)
     stats["Sortino ratio"] = sortino_ratio(returns, period=period)
     stats["Skew"] = skewness(returns)
     stats["Kurtosis"] = kurtosis(returns)
-    stats["Tail ratio"] = tail_ratio(returns)
-    stats["Daily value at risk"] = value_at_risk(returns)
+    stats["Tail ratio"] = tail_val
+    stats["Daily value at risk"] = var_val
 
     if factor_returns is not None:
         from fincore.metrics.alpha_beta import alpha_beta
