@@ -63,8 +63,9 @@ def efficient_frontier(
     if returns.shape[1] < 2:
         raise ValueError("At least 2 assets required for frontier computation.")
 
-    if n_points < 2:
+    if isinstance(n_points, bool) or not isinstance(n_points, (int, np.integer)) or int(n_points) < 2:
         raise ValueError("n_points must be >= 2.")
+    n_points = int(n_points)
 
     if max_weight <= 0:
         raise ValueError("max_weight must be > 0.")

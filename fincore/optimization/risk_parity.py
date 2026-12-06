@@ -50,8 +50,9 @@ def risk_parity(
     if returns.shape[0] < 2:
         raise ValueError("At least 2 observations are required for risk parity.")
 
-    if max_iter < 1:
+    if isinstance(max_iter, bool) or not isinstance(max_iter, (int, np.integer)) or int(max_iter) < 1:
         raise ValueError("max_iter must be >= 1.")
+    max_iter = int(max_iter)
 
     if not np.isfinite(returns.to_numpy(dtype=float)).all():
         raise ValueError("returns contains NaN or infinite values.")

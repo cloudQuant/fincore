@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from scipy import optimize as sp_opt
 
-from fincore.optimization._utils import validate_result
+from fincore.optimization._utils import OptimizationError, validate_result
 
 __all__ = ["optimize"]
 
@@ -76,11 +76,17 @@ def optimize(
     if not np.isfinite(returns.to_numpy(dtype=float)).all():
         raise ValueError("returns contains NaN or infinite values.")
 
-    if max_weight <= 0:
+    if not np.isfinite(max_weight) or max_weight <= 0:
         raise ValueError("max_weight must be > 0.")
 
-    if min_weight is not None and min_weight > max_weight:
-        raise ValueError("min_weight must be <= max_weight.")
+    if min_weight is not None:
+        if not np.isfinite(min_weight):
+            raise ValueError("min_weight must be finite.")
+        if min_weight > max_weight:
+            raise ValueError("min_weight must be <= max_weight.")
+
+    if not np.isfinite(risk_free_rate):
+        raise ValueError("risk_free_rate must be finite.")
 
     if sector_constraints is not None and sector_map is None:
         raise ValueError("sector_map is required when sector_constraints is provided.")
@@ -91,16 +97,26 @@ def optimize(
     asset_names = list(returns.columns)
 
     lb = min_weight if min_weight is not None else (-max_weight if short_allowed else 0.0)
+    if n * max_weight < 1.0 - 1e-12 or n * lb > 1.0 + 1e-12:
+        raise OptimizationError("weight bounds are infeasible: asset bounds cannot sum to 1.")
     bounds = [(lb, max_weight)] * n
     constraints: list[dict] = [{"type": "eq", "fun": lambda w: np.sum(w) - 1.0}]
 
     # Sector constraints
-    if sector_constraints and sector_map:
+    if sector_constraints and sector_map is not None:
         for sector, (lo, hi) in sector_constraints.items():
+            if not (np.isfinite(lo) and np.isfinite(hi)):
+                raise ValueError(f"sector_constraints bounds for '{sector}' must be finite.")
+            if lo > hi:
+                raise ValueError(f"sector_constraints for '{sector}' must satisfy min <= max.")
             idx = [i for i, a in enumerate(asset_names) if sector_map.get(a) == sector]
             if idx:
                 constraints.append({"type": "ineq", "fun": lambda w, ix=idx, lo=lo: np.sum(w[ix]) - lo})
                 constraints.append({"type": "ineq", "fun": lambda w, ix=idx, hi=hi: hi - np.sum(w[ix])})
+            elif lo > 1e-12 or hi < -1e-12:
+                raise OptimizationError(
+                    f"sector_constraints for '{sector}' ({lo}, {hi}) cannot be satisfied: no matching assets."
+                )
 
     def _vol(w: np.ndarray) -> float:
         return float(np.sqrt(w @ cov @ w))
@@ -138,6 +154,8 @@ def optimize(
     elif objective == "target_return":
         if target_return is None:
             raise ValueError("target_return must be specified for objective='target_return'")
+        if not np.isfinite(target_return):
+            raise ValueError("target_return must be finite.")
         constraints.append({"type": "eq", "fun": lambda w: _ret(w) - target_return})
         res = sp_opt.minimize(
             _vol,
@@ -151,6 +169,8 @@ def optimize(
     elif objective == "target_risk":
         if target_volatility is None:
             raise ValueError("target_volatility must be specified for objective='target_risk'")
+        if not np.isfinite(target_volatility) or target_volatility < 0:
+            raise ValueError("target_volatility must be non-negative and finite.")
         constraints.append({"type": "eq", "fun": lambda w: _vol(w) - target_volatility})
 
         def _neg_ret(w):
