@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -27,13 +28,29 @@ class CapacityConfig:
     last_n_days: int | None = None
 
     def __post_init__(self) -> None:
-        if not 0 < self.max_bar_consumption <= 1:
+        if (
+            isinstance(self.max_bar_consumption, bool)
+            or not isinstance(self.max_bar_consumption, (int, float))
+            or not math.isfinite(self.max_bar_consumption)
+            or not 0 < self.max_bar_consumption <= 1
+        ):
             raise ValueError("max_bar_consumption must be in (0, 1]")
-        if self.capital_base <= 0:
+        if (
+            isinstance(self.capital_base, bool)
+            or not isinstance(self.capital_base, (int, float))
+            or not math.isfinite(self.capital_base)
+            or self.capital_base <= 0
+        ):
             raise ValueError("capital_base must be positive")
-        if self.mean_volume_window < 1:
+        if (
+            isinstance(self.mean_volume_window, bool)
+            or not isinstance(self.mean_volume_window, int)
+            or self.mean_volume_window < 1
+        ):
             raise ValueError("mean_volume_window must be positive")
-        if self.last_n_days is not None and self.last_n_days < 1:
+        if self.last_n_days is not None and (
+            isinstance(self.last_n_days, bool) or not isinstance(self.last_n_days, int) or self.last_n_days < 1
+        ):
             raise ValueError("last_n_days must be positive when provided")
 
 

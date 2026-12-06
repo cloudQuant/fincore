@@ -8,6 +8,7 @@ a default network fetcher.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 # Transient transport errors are retryable; caller validation errors are not.
@@ -29,9 +30,11 @@ class RequestPolicy:
     max_attempts: int = 3
 
     def __post_init__(self) -> None:
-        if self.connect_timeout <= 0 or self.read_timeout <= 0 or self.total_timeout <= 0:
-            raise ValueError("timeouts must be positive")
-        if self.max_attempts < 1:
+        for name in ("connect_timeout", "read_timeout", "total_timeout"):
+            val = getattr(self, name)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
+                raise ValueError("timeouts must be positive")
+        if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int) or self.max_attempts < 1:
             raise ValueError("max_attempts must be at least 1")
 
     def should_retry(self, exc: BaseException) -> bool:

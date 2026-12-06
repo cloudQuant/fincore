@@ -502,7 +502,9 @@ def ensure_not_nan(
     replace_with: float | None = None,
 ) -> Any:
     """Ensure a value is not NaN."""
-    is_nan = isinstance(value, float) and np.isnan(value)
+    is_nan = (
+        not isinstance(value, (bool, np.bool_)) and isinstance(value, (int, float, np.number)) and bool(np.isnan(value))
+    )
     if is_nan:
         if replace_with is not None:
             return replace_with
@@ -520,8 +522,10 @@ def safe_divide(
     default: Any = np.nan,
 ) -> Any:
     """Safely divide two values, returning default if denominator is zero."""
+    if isinstance(numerator, (bool, np.bool_)) or isinstance(denominator, (bool, np.bool_)):
+        raise TypeError("safe_divide does not accept boolean operands")
     with np.errstate(divide="ignore", invalid="ignore"):
-        if isinstance(denominator, (int, float)) and denominator == 0:
+        if isinstance(denominator, (int, float, np.number)) and denominator == 0:
             return default
         if isinstance(numerator, np.ndarray) and isinstance(denominator, np.ndarray):
             return np.where(denominator != 0, np.divide(numerator, denominator), default)
@@ -530,8 +534,10 @@ def safe_divide(
 
 def safe_sqrt(value: Any, default: Any = np.nan) -> Any:
     """Safely compute square root, returning default if negative."""
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError("safe_sqrt does not accept boolean operands")
     with np.errstate(invalid="ignore"):
-        if isinstance(value, (int, float)) and value < 0:
+        if isinstance(value, (int, float, np.number)) and value < 0:
             return default
         if isinstance(value, np.ndarray):
             return np.sqrt(value)
