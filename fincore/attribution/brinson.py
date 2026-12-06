@@ -137,6 +137,7 @@ def brinson_results(
     # Single period: (n_sectors,) arrays.
     if rp.ndim == 1:
         rp = rp[None, :]
+    if rb.ndim == 1:
         rb = rb[None, :]
 
     if wp.ndim == 1:
@@ -144,10 +145,15 @@ def brinson_results(
     if wb.ndim == 1:
         wb = np.tile(wb, (rp.shape[0], 1))
 
+    if not (rp.shape == rb.shape == wp.shape == wb.shape):
+        raise ValueError("portfolio_returns, benchmark_returns, and weights must have consistent shapes.")
+
     n_periods = rp.shape[0]
 
     if periods is None:
         periods = [str(i) for i in range(n_periods)]
+    elif len(periods) != n_periods:
+        raise ValueError(f"periods length ({len(periods)}) must match number of periods ({n_periods}).")
 
     results = []
 
@@ -235,6 +241,7 @@ def brinson_cumulative(
 
     if rp.ndim == 1:
         rp = rp[None, :]
+    if rb.ndim == 1:
         rb = rb[None, :]
     if wp.ndim == 1:
         wp = np.tile(wp, (rp.shape[0], 1))
@@ -338,16 +345,28 @@ class BrinsonAttribution:
         """
         if method not in {"brinson", "brinson_hood"}:
             raise ValueError("Unknown attribution method. Use: 'brinson' or 'brinson_hood'.")
+        if not isinstance(returns, pd.DataFrame) or returns.empty or returns.shape[1] == 0:
+            raise ValueError("returns must be a non-empty DataFrame with at least one asset column.")
+        if returns.columns.has_duplicates:
+            raise ValueError("returns must not contain duplicate asset columns.")
 
-        # Apply sector mapping if provided
+        # Apply sector mapping if provided; otherwise align columns explicitly
         if self.sector_mapping:
+            base_index = returns.index
             returns = self._apply_sector_mapping(returns, agg="mean")
 
             if benchmark_returns is not None:
+                benchmark_returns = self._align_frame_index(benchmark_returns, base_index, label="benchmark_returns")
                 benchmark_returns = self._apply_sector_mapping(benchmark_returns, agg="mean")
 
             if weights is not None:
+                weights = self._align_frame_index(weights, base_index, label="weights")
                 weights = self._apply_sector_mapping(weights, agg="sum")
+        else:
+            if benchmark_returns is not None:
+                benchmark_returns = self._align_frame(benchmark_returns, returns, label="benchmark_returns")
+            if weights is not None:
+                weights = self._align_frame(weights, returns, label="weights")
 
         # Use equal weights if not provided
         if weights is None:
@@ -394,6 +413,26 @@ class BrinsonAttribution:
 
         return pd.DataFrame(results)
 
+    @staticmethod
+    def _align_frame_index(df: pd.DataFrame, target_index: pd.Index, *, label: str) -> pd.DataFrame:
+        if not isinstance(df, pd.DataFrame):
+            raise TypeError(f"{label} must be a pandas DataFrame.")
+        if df.columns.has_duplicates:
+            raise ValueError(f"{label} must not contain duplicate columns.")
+        if df.index.equals(target_index):
+            return df
+        if df.index.has_duplicates or not target_index.isin(df.index).all():
+            raise ValueError(f"{label} index must cover returns index without duplicates.")
+        return df.loc[target_index]
+
+    @classmethod
+    def _align_frame(cls, df: pd.DataFrame, reference: pd.DataFrame, *, label: str) -> pd.DataFrame:
+        aligned_idx = cls._align_frame_index(df, reference.index, label=label)
+        missing = [col for col in reference.columns if col not in aligned_idx.columns]
+        if missing:
+            raise ValueError(f"{label} is missing required asset columns: {missing!r}")
+        return aligned_idx.loc[:, reference.columns]
+
     def _apply_sector_mapping(
         self,
         df: pd.DataFrame,
@@ -408,6 +447,11 @@ class BrinsonAttribution:
         sector_names: list[str] = []
 
         for sector, assets in self.sector_mapping.items():
+            if not assets:
+                raise ValueError(f"Sector '{sector}' must map to at least one asset.")
+            missing = [asset for asset in assets if asset not in df.columns]
+            if missing:
+                raise ValueError(f"Sector '{sector}' references assets not in DataFrame: {missing}")
             sector_df = df[assets]
             sector_s = sector_df.sum(axis=1) if agg == "sum" else sector_df.mean(axis=1)
             sector_series.append(sector_s)
