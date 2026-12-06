@@ -34,28 +34,37 @@ def render_matplotlib(document: ReportDocument, *, axes: Mapping[str, Any] | Non
     supplied_axes = dict(axes or {})
     plt = _matplotlib()
     bundle = ArtifactBundle(metadata={"backend": "matplotlib", "report_digest": document.semantic_digest})
-    for section in document.sections:
-        for name, values in section.series.items():
-            key = f"{section.key}.{name}"
-            axis = supplied_axes.get(key)
-            closer: Any = None
-            if axis is None:
-                figure, axis = plt.subplots(figsize=(10, 3.5))
+    try:
+        for section in document.sections:
+            for name, values in section.series.items():
+                key = f"{section.key}.{name}"
+                axis = supplied_axes.get(key)
+                created_figure: Any = None
+                closer: Any = None
+                if axis is None:
+                    created_figure, axis = plt.subplots(figsize=(10, 3.5))
 
-                def closer(figure=figure) -> None:
-                    plt.close(figure)
+                    def closer(figure=created_figure) -> None:
+                        plt.close(figure)
 
-                owned = True
-            else:
-                closer = None
-                owned = False
-            label = section.legends.get(name, name)
-            x_values = values.index if isinstance(values.index, pd.DatetimeIndex) else range(len(values))
-            axis.plot(x_values, values.to_numpy(), label=label)
-            axis.set_title(f"{section.title}: {label}")
-            axis.set_ylabel(section.units.get(name, ""))
-            axis.grid(True, alpha=0.3)
-            if label:
-                axis.legend(loc="best")
-            bundle.add(axis, owned=owned, closer=closer, name=f"axis:{key}")
+                    owned = True
+                else:
+                    owned = False
+                try:
+                    label = section.legends.get(name, name)
+                    x_values = values.index if isinstance(values.index, pd.DatetimeIndex) else range(len(values))
+                    axis.plot(x_values, values.to_numpy(), label=label)
+                    axis.set_title(f"{section.title}: {label}")
+                    axis.set_ylabel(section.units.get(name, ""))
+                    axis.grid(True, alpha=0.3)
+                    if label:
+                        axis.legend(loc="best")
+                    bundle.add(axis, owned=owned, closer=closer, name=f"axis:{key}")
+                except Exception:
+                    if created_figure is not None:
+                        plt.close(created_figure)
+                    raise
+    except Exception:
+        bundle.close()
+        raise
     return bundle

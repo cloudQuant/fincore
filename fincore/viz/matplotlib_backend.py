@@ -36,14 +36,20 @@ class MatplotlibBackend:
     ) -> Any:
         """Plot cumulative returns as a line chart."""
         plt = self._import_plt()
+        created_fig = None
         if ax is None:
-            _, ax = plt.subplots(figsize=(10, 4))
-        ax.plot(cum_returns.index, cum_returns.values, **kwargs)
-        ax.set_title(title)
-        ax.set_ylabel("Cumulative Return")
-        ax.axhline(0, color="black", linewidth=0.5, linestyle="--")
-        ax.grid(True, alpha=0.3)
-        return ax
+            created_fig, ax = plt.subplots(figsize=(10, 4))
+        try:
+            ax.plot(cum_returns.index, cum_returns.values, **kwargs)
+            ax.set_title(title)
+            ax.set_ylabel("Cumulative Return")
+            ax.axhline(0, color="black", linewidth=0.5, linestyle="--")
+            ax.grid(True, alpha=0.3)
+            return ax
+        except Exception:
+            if created_fig is not None:
+                plt.close(created_fig)
+            raise
 
     def plot_drawdown(
         self,
@@ -55,14 +61,20 @@ class MatplotlibBackend:
     ) -> Any:
         """Plot drawdown as a filled area chart."""
         plt = self._import_plt()
+        created_fig = None
         if ax is None:
-            _, ax = plt.subplots(figsize=(10, 3))
-        ax.fill_between(drawdown.index, drawdown.values, 0, color="red", alpha=0.3, **kwargs)
-        ax.plot(drawdown.index, drawdown.values, color="red", linewidth=0.8)
-        ax.set_title(title)
-        ax.set_ylabel("Drawdown")
-        ax.grid(True, alpha=0.3)
-        return ax
+            created_fig, ax = plt.subplots(figsize=(10, 3))
+        try:
+            ax.fill_between(drawdown.index, drawdown.values, 0, color="red", alpha=0.3, **kwargs)
+            ax.plot(drawdown.index, drawdown.values, color="red", linewidth=0.8)
+            ax.set_title(title)
+            ax.set_ylabel("Drawdown")
+            ax.grid(True, alpha=0.3)
+            return ax
+        except Exception:
+            if created_fig is not None:
+                plt.close(created_fig)
+            raise
 
     def plot_rolling_sharpe(
         self,
@@ -76,26 +88,32 @@ class MatplotlibBackend:
     ) -> Any:
         """Plot rolling Sharpe ratio with optional benchmark overlay."""
         plt = self._import_plt()
+        created_fig = None
         if ax is None:
-            _, ax = plt.subplots(figsize=(10, 3))
-        ax.plot(sharpe.index, sharpe.values, label="Portfolio Sharpe", **kwargs)
-        if benchmark_sharpe is not None:
-            ax.plot(
-                benchmark_sharpe.index,
-                benchmark_sharpe.values,
-                label="Benchmark Sharpe",
-                color="gray",
-                linestyle="--",
-                linewidth=1.2,
-            )
-            ax.legend(loc="best")
-        if title is None:
-            title = f"Rolling Sharpe Ratio ({window}-day window)"
-        ax.set_title(title)
-        ax.set_ylabel("Sharpe Ratio")
-        ax.axhline(0, color="black", linewidth=0.5, linestyle="--")
-        ax.grid(True, alpha=0.3)
-        return ax
+            created_fig, ax = plt.subplots(figsize=(10, 3))
+        try:
+            ax.plot(sharpe.index, sharpe.values, label="Portfolio Sharpe", **kwargs)
+            if benchmark_sharpe is not None:
+                ax.plot(
+                    benchmark_sharpe.index,
+                    benchmark_sharpe.values,
+                    label="Benchmark Sharpe",
+                    color="gray",
+                    linestyle="--",
+                    linewidth=1.2,
+                )
+                ax.legend(loc="best")
+            if title is None:
+                title = f"Rolling Sharpe Ratio ({window}-day window)"
+            ax.set_title(title)
+            ax.set_ylabel("Sharpe Ratio")
+            ax.axhline(0, color="black", linewidth=0.5, linestyle="--")
+            ax.grid(True, alpha=0.3)
+            return ax
+        except Exception:
+            if created_fig is not None:
+                plt.close(created_fig)
+            raise
 
     def plot_monthly_heatmap(
         self,
@@ -107,51 +125,51 @@ class MatplotlibBackend:
     ) -> Any:
         """Plot a year × month heatmap of returns using ``imshow``."""
         plt = self._import_plt()
-        if ax is None:
-            _, ax = plt.subplots(figsize=(10, 5))
         mcolors = load_optional_module("matplotlib.colors", dependency="matplotlib", extra="visualization")
+        created_fig = None
+        if ax is None:
+            created_fig, ax = plt.subplots(figsize=(10, 5))
+        try:
+            monthly_returns: pd.DataFrame
+            if isinstance(returns, pd.Series):
+                monthly = returns.resample("ME").apply(lambda x: (1 + x).prod() - 1) * 100
+                idx = cast("pd.DatetimeIndex", monthly.index)
+                monthly_df = pd.DataFrame(
+                    {
+                        "year": idx.year,
+                        "month": idx.month,
+                        "return": monthly.values,
+                    }
+                )
+                pivot = monthly_df.pivot(index="year", columns="month", values="return")
+                month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                pivot = pivot.reindex(columns=list(range(1, 13)))
+                pivot.columns = month_names
+                monthly_returns = pivot
+            else:
+                monthly_returns = returns
 
-        monthly_returns: pd.DataFrame
-        if isinstance(returns, pd.Series):
-            monthly = returns.resample("ME").apply(lambda x: (1 + x).prod() - 1) * 100
-            idx = cast("pd.DatetimeIndex", monthly.index)
-            monthly_df = pd.DataFrame(
-                {
-                    "year": idx.year,
-                    "month": idx.month,
-                    "return": monthly.values,
-                }
-            )
-            pivot = monthly_df.pivot(index="year", columns="month", values="return")
-            month_names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            pivot = pivot.reindex(columns=list(range(1, 13)))
-            pivot.columns = month_names
-            monthly_returns = pivot
-        else:
-            monthly_returns = returns
+            vmin = float(monthly_returns.min().min())
+            vmax = float(monthly_returns.max().max())
+            if not np.isfinite(vmin) or not np.isfinite(vmax):
+                vmin, vmax = -10.0, 10.0
+            elif abs(vmax - vmin) < 1e-12:
+                vmin, vmax = vmin - 1.0, vmax + 1.0
 
-        vmin = float(monthly_returns.min().min())
-        vmax = float(monthly_returns.max().max())
-        if not np.isfinite(vmin) or not np.isfinite(vmax):
-            vmin, vmax = -10.0, 10.0
-        elif abs(vmax - vmin) < 1e-12:
-            vmin, vmax = vmin - 1.0, vmax + 1.0
-
-        # TwoSlopeNorm requires vmin < vcenter < vmax; fall back to a linear
-        # normalization when the data does not cross zero.
-        # ``load_optional_module`` intentionally returns a dynamic module at
-        # this boundary, so the concrete Matplotlib norm type is not available
-        # to static analysis without importing an optional dependency eagerly.
-        norm: Any
-        if vmin < 0 < vmax:
-            norm = mcolors.TwoSlopeNorm(vmin=vmin, vcenter=0, vmax=vmax)
-        else:
-            norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
-        im = ax.imshow(monthly_returns.values, cmap="RdYlGn", norm=norm, aspect="auto", **kwargs)
-        ax.set_xticks(range(monthly_returns.shape[1]))
-        ax.set_xticklabels([str(c) for c in monthly_returns.columns], fontsize=8)
-        ax.set_yticks(range(monthly_returns.shape[0]))
-        ax.set_yticklabels([str(i) for i in monthly_returns.index], fontsize=8)
-        ax.set_title(title)
-        plt.colorbar(im, ax=ax, shrink=0.8)
-        return ax
+            norm: Any
+            if vmin < 0 < vmax:
+                norm = mcolors.TwoSlopeNorm(vmin=vmin, vcenter=0, vmax=vmax)
+            else:
+                norm = mcolors.Normalize(vmin=vmin, vmax=vmax)
+            im = ax.imshow(monthly_returns.values, cmap="RdYlGn", norm=norm, aspect="auto", **kwargs)
+            ax.set_xticks(range(monthly_returns.shape[1]))
+            ax.set_xticklabels([str(c) for c in monthly_returns.columns], fontsize=8)
+            ax.set_yticks(range(monthly_returns.shape[0]))
+            ax.set_yticklabels([str(i) for i in monthly_returns.index], fontsize=8)
+            ax.set_title(title)
+            plt.colorbar(im, ax=ax, shrink=0.8)
+            return ax
+        except Exception:
+            if created_fig is not None:
+                plt.close(created_fig)
+            raise
