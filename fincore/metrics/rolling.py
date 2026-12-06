@@ -59,6 +59,24 @@ def _write_rolling_out(result, out: np.ndarray | None):
     return out
 
 
+def _sliding_window_sum_1d(values: np.ndarray, window: int) -> np.ndarray:
+    """Compute O(T) sliding-window sums via two-way block scans without subtraction."""
+    n = len(values)
+    n_out = n - window + 1
+    if window == 1:
+        return values[:n_out].copy()
+    n_blocks = (n + window - 1) // window
+    padded = np.zeros(n_blocks * window, dtype=values.dtype)
+    padded[:n] = values
+    blocks = padded.reshape(n_blocks, window)
+    pref = np.cumsum(blocks, axis=1).ravel()[:n]
+    suff = np.cumsum(blocks[:, ::-1], axis=1)[:, ::-1].ravel()[:n]
+    out = suff[:n_out].copy()
+    mask = (np.arange(n_out) % window) != 0
+    out[mask] += pref[window - 1 :][mask]
+    return out
+
+
 def roll_alpha_aligned(lhs, rhs, window, out=None, **kwargs):
     """Empyrical-compatible aligned rolling alpha kernel."""
 
@@ -81,8 +99,28 @@ def roll_annual_volatility(arr, window, out=None, **kwargs):
     """Calculate annual volatility for each complete rolling window."""
 
     values = np.asanyarray(arr)
+    n_total = len(values)
+    if (
+        values.ndim == 1
+        and window >= 2
+        and n_total >= window
+        and "alpha_" not in kwargs
+        and kwargs.keys() <= {"period", "volatility_power", "annualization"}
+    ):
+        vals_f = np.asarray(values, dtype=np.float64)
+        if not np.isinf(vals_f).any():
+            period = kwargs.get("period", DAILY)
+            volatility_power = kwargs.get("volatility_power", 2.0)
+            annualization = kwargs.get("annualization")
+            ann_factor = annualization_factor(period, annualization)
+            scale = float(ann_factor ** (1.0 / volatility_power))
+            rolling_std = (
+                pd.Series(vals_f).rolling(window, min_periods=2).std(ddof=1).to_numpy(dtype=np.float64)[window - 1 :]
+            )
+            return _write_rolling_out(rolling_std * scale, out)
+
     result = np.asarray(
-        [annual_volatility(values[index : index + window], **kwargs) for index in range(len(values) - window + 1)]
+        [annual_volatility(values[index : index + window], **kwargs) for index in range(n_total - window + 1)]
     )
     return _write_rolling_out(result, out)
 
@@ -91,8 +129,39 @@ def roll_sortino_ratio(arr, window, out=None, **kwargs):
     """Calculate the Sortino ratio for each complete rolling window."""
 
     values = np.asanyarray(arr)
+    n_total = len(values)
+    if (
+        values.ndim == 1
+        and window >= 2
+        and n_total >= window
+        and kwargs.keys() <= {"required_return", "period", "annualization"}
+    ):
+        required_return = kwargs.get("required_return", 0)
+        req_arr = np.asarray(required_return)
+        if req_arr.ndim == 0:
+            req_val = float(req_arr.item())
+            if not np.isfinite(req_val):
+                return _write_rolling_out(np.full(n_total - window + 1, np.nan, dtype=np.float64), out)
+            vals_f = np.asarray(values, dtype=np.float64)
+            if not np.isinf(vals_f).any():
+                adj = vals_f - req_val
+                valid = ~np.isnan(adj)
+                adj_clean = np.where(valid, adj, 0.0)
+                down_clean = np.where(valid & (adj < 0.0), adj, 0.0)
+                ann_factor = float(annualization_factor(kwargs.get("period", DAILY), kwargs.get("annualization")))
+
+                cnt = _sliding_window_sum_1d(valid.astype(np.int64), window)
+                w_sum = _sliding_window_sum_1d(adj_clean, window)
+                w_dsq = _sliding_window_sum_1d(down_clean * down_clean, window)
+
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    avg_ann = (w_sum / cnt) * ann_factor
+                    down_ann = np.sqrt(w_dsq / cnt) * np.sqrt(ann_factor)
+                    fast_res = np.where(cnt > 0, avg_ann / down_ann, np.nan)
+                return _write_rolling_out(fast_res, out)
+
     result = np.asarray(
-        [sortino_ratio(values[index : index + window], **kwargs) for index in range(len(values) - window + 1)]
+        [sortino_ratio(values[index : index + window], **kwargs) for index in range(n_total - window + 1)]
     )
     return _write_rolling_out(result, out)
 
@@ -378,6 +447,47 @@ def roll_max_drawdown(
     return out
 
 
+def _vectorized_capture_array(
+    returns_aligned: pd.Series,
+    factor_aligned: pd.Series,
+    window: int,
+    *,
+    want_up: bool,
+    want_down: bool,
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Compute rolling up and/or down capture arrays in O(T) via two-way block scans."""
+    r_arr = returns_aligned.to_numpy(dtype=np.float64, copy=False)
+    f_arr = factor_aligned.to_numpy(dtype=np.float64, copy=False)
+    ann_factor = float(annualization_factor(DAILY, None))
+
+    bad = np.isinf(r_arr) | np.isinf(f_arr) | (r_arr <= -1.0) | (f_arr <= -1.0)
+    bad_win_idx = np.flatnonzero(_sliding_window_sum_1d(bad.astype(np.int64), window) > 0)
+
+    def _eval_side(cond_mask: np.ndarray, scalar_fn) -> np.ndarray:
+        safe_r = cond_mask & ~bad & ~np.isnan(r_arr)
+        safe_f = cond_mask & ~bad
+        log_r = np.log1p(np.where(safe_r, r_arr, 0.0))
+        log_f = np.log1p(np.where(safe_f, f_arr, 0.0))
+
+        cnt = _sliding_window_sum_1d(cond_mask.astype(np.int64), window)
+        sum_lr = _sliding_window_sum_1d(log_r, window)
+        sum_lf = _sliding_window_sum_1d(log_f, window)
+
+        with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+            inv_years = np.where(cnt > 0, ann_factor / cnt, np.nan)
+            strat_ann = np.expm1(sum_lr * inv_years)
+            bench_ann = np.expm1(sum_lf * inv_years)
+            out_arr = np.where((cnt > 0) & (bench_ann != 0.0), strat_ann / bench_ann, np.nan)
+
+        for i in bad_win_idx:
+            out_arr[i] = scalar_fn(returns_aligned.iloc[i : i + window], factor_aligned.iloc[i : i + window])
+        return out_arr
+
+    up_out = _eval_side(f_arr > 0.0, up_capture) if want_up else None
+    down_out = _eval_side(f_arr < 0.0, down_capture) if want_down else None
+    return up_out, down_out
+
+
 def roll_up_capture(
     returns: pd.Series | np.ndarray,
     factor_returns: pd.Series | np.ndarray,
@@ -420,14 +530,12 @@ def roll_up_capture(
         factor_aligned = pd.Series(factor_aligned)
 
     assert isinstance(returns_aligned, pd.Series) and isinstance(factor_aligned, pd.Series)
-    n = len(returns_aligned) - window + 1
-    out = np.empty(n, dtype=float)
-    for i in range(n):
-        out[i] = up_capture(returns_aligned.iloc[i : i + window], factor_aligned.iloc[i : i + window])
+    up_out, _ = _vectorized_capture_array(returns_aligned, factor_aligned, window, want_up=True, want_down=False)
+    assert up_out is not None
 
     if is_series:
-        return pd.Series(out, index=returns_aligned.index[window - 1 :])
-    return out
+        return pd.Series(up_out, index=returns_aligned.index[window - 1 :])
+    return up_out
 
 
 def roll_down_capture(
@@ -472,14 +580,12 @@ def roll_down_capture(
         factor_aligned = pd.Series(factor_aligned)
 
     assert isinstance(returns_aligned, pd.Series) and isinstance(factor_aligned, pd.Series)
-    n = len(returns_aligned) - window + 1
-    out = np.empty(n, dtype=float)
-    for i in range(n):
-        out[i] = down_capture(returns_aligned.iloc[i : i + window], factor_aligned.iloc[i : i + window])
+    _, down_out = _vectorized_capture_array(returns_aligned, factor_aligned, window, want_up=False, want_down=True)
+    assert down_out is not None
 
     if is_series:
-        return pd.Series(out, index=returns_aligned.index[window - 1 :])
-    return out
+        return pd.Series(down_out, index=returns_aligned.index[window - 1 :])
+    return down_out
 
 
 def roll_up_down_capture(
@@ -506,23 +612,33 @@ def roll_up_down_capture(
     pd.Series or np.ndarray
         Rolling up/down capture ratio values.
     """
-    up_caps = roll_up_capture(
-        returns,
-        factor_returns,
-        window,
-        alignment=alignment,
-        normalize_tz=normalize_tz,
-    )
-    down_caps = roll_down_capture(
-        returns,
-        factor_returns,
-        window,
-        alignment=alignment,
-        normalize_tz=normalize_tz,
+    returns_aligned, factor_aligned = align_binary_metric_inputs(
+        returns, factor_returns, alignment=alignment, normalize_tz=normalize_tz
     )
 
+    is_series = isinstance(returns_aligned, pd.Series)
+
+    if len(returns_aligned) < window:
+        if isinstance(returns_aligned, pd.Series):
+            if isinstance(returns_aligned.index, pd.DatetimeIndex):
+                return pd.Series([], dtype=float, index=returns_aligned.index[:0])
+            return pd.Series([], dtype=float)
+        return np.array([], dtype=float)
+
+    if not is_series:
+        returns_aligned = pd.Series(returns_aligned)
+        factor_aligned = pd.Series(factor_aligned)
+
+    assert isinstance(returns_aligned, pd.Series) and isinstance(factor_aligned, pd.Series)
+    up_out, down_out = _vectorized_capture_array(returns_aligned, factor_aligned, window, want_up=True, want_down=True)
+    assert up_out is not None and down_out is not None
+
     with np.errstate(divide="ignore", invalid="ignore"):
-        return up_caps / down_caps
+        ratio_out = up_out / down_out
+
+    if is_series:
+        return pd.Series(ratio_out, index=returns_aligned.index[window - 1 :])
+    return ratio_out
 
 
 def rolling_volatility(
