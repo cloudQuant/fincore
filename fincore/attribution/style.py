@@ -158,6 +158,9 @@ def style_analysis(
     StyleResult
         Style analysis results with exposures and returns by style.
     """
+    if not isinstance(returns, pd.DataFrame) or returns.empty or returns.shape[1] == 0:
+        raise ValueError("returns must be a non-empty DataFrame with at least one asset column.")
+
     if size_quantiles is None:
         size_quantiles = [0.5, 0.5]
 
@@ -176,8 +179,9 @@ def style_analysis(
         exposures_data[style] = w.to_dict()
 
     # 1. Size Classification
-    if market_caps is not None:
-        size_exposure = _calculate_size_exposure(market_caps.reindex(assets).dropna(), size_quantiles)
+    aligned_caps = market_caps.reindex(assets).dropna() if market_caps is not None else pd.Series(dtype=float)
+    if not aligned_caps.empty:
+        size_exposure = _calculate_size_exposure(aligned_caps, size_quantiles)
         for style in size_exposure.columns:
             _add_style(style, size_exposure[style])
     else:
@@ -193,11 +197,12 @@ def style_analysis(
     _add_style("loser", (cumulative_returns < mom_threshold).astype(float))
 
     # 3. Value Classification
-    if value_scores is not None:
-        value_exposure = _value_from_scores(value_scores.reindex(assets).dropna())
+    aligned_scores = value_scores.reindex(assets).dropna() if value_scores is not None else pd.Series(dtype=float)
+    if not aligned_scores.empty:
+        value_exposure = _value_from_scores(aligned_scores)
         for style in value_exposure.columns:
             _add_style(style, value_exposure[style])
-    elif book_to_price is not None:
+    elif value_scores is None and book_to_price is not None:
         # Use B/P as value proxy: higher B/P tends to indicate "value".
         bp = book_to_price.reindex(assets).astype(float)
         threshold = bp.median()
@@ -399,44 +404,48 @@ def calculate_style_tilts(
     if effective_window < 2:
         return pd.DataFrame()
 
-    # Build result DataFrame
-    result_df = pd.DataFrame(index=returns.index[effective_window:])
+    n_out = n_periods - effective_window
+    assets = list(returns.columns)
+    col_order: list[str] = []
+    for suffixes in (("large", "small"), ("winner", "loser"), ("value", "growth"), ("high_vol", "low_vol")):
+        for asset in assets:
+            col_order.append(f"{asset}_{suffixes[0]}")
+            col_order.append(f"{asset}_{suffixes[1]}")
 
-    for t in range(effective_window, n_periods):
-        # Get historical returns
+    matrix = np.zeros((n_out, len(col_order)), dtype=float)
+    n_a = len(assets)
+    for row_idx, t in enumerate(range(effective_window, n_periods)):
         hist_returns = returns.iloc[:t]
 
-        # Size: use returns ranking as proxy for market cap
         latest_returns = hist_returns.iloc[-1]
-        size_ranks = latest_returns.rank(ascending=True)
-        # Top third = large, bottom third = small
-        for asset in returns.columns:
-            rank = size_ranks[asset]
-            result_df.loc[returns.index[t], f"{asset}_large"] = 1 if rank <= n_assets / 3 else 0
-            result_df.loc[returns.index[t], f"{asset}_small"] = 1 if rank > 2 * n_assets / 3 else 0
+        size_ranks = latest_returns.rank(ascending=True).to_numpy(dtype=float)
 
-        # Momentum: use cumulative returns over window
         mom_returns = hist_returns.tail(window)
-        cum_returns = (1 + mom_returns).prod() - 1
-        for asset in returns.columns:
-            result_df.loc[returns.index[t], f"{asset}_winner"] = 1 if cum_returns[asset] > 0 else 0
-            result_df.loc[returns.index[t], f"{asset}_loser"] = 1 if cum_returns[asset] <= 0 else 0
+        cum_returns_s = (1 + mom_returns).prod() - 1
+        cum_vals = cum_returns_s.to_numpy(dtype=float)
+        value_ranks = cum_returns_s.rank(ascending=True).to_numpy(dtype=float)
 
-        # Value: use ranking as proxy (higher returns = value outperformers)
-        value_ranks = cum_returns.rank(ascending=True)
-        for asset in returns.columns:
-            result_df.loc[returns.index[t], f"{asset}_value"] = 1 if value_ranks[asset] <= n_assets / 2 else 0
-            result_df.loc[returns.index[t], f"{asset}_growth"] = 1 if value_ranks[asset] > n_assets / 2 else 0
+        vol_std_s = hist_returns.tail(60).std()
+        vol_vals = vol_std_s.to_numpy(dtype=float)
+        vol_median = float(vol_std_s.median())
 
-        # Volatility: use rolling std
-        vol_returns = hist_returns.tail(60)
-        vol_std = vol_returns.std()
-        vol_median = vol_std.median()
-        for asset in returns.columns:
-            result_df.loc[returns.index[t], f"{asset}_high_vol"] = 1 if vol_std[asset] >= vol_median else 0
-            result_df.loc[returns.index[t], f"{asset}_low_vol"] = 1 if vol_std[asset] < vol_median else 0
+        for j in range(n_a):
+            matrix[row_idx, 2 * j] = 1.0 if size_ranks[j] <= n_assets / 3 else 0.0
+            matrix[row_idx, 2 * j + 1] = 1.0 if size_ranks[j] > 2 * n_assets / 3 else 0.0
 
-    return result_df
+            base_mom = 2 * n_a + 2 * j
+            matrix[row_idx, base_mom] = 1.0 if cum_vals[j] > 0 else 0.0
+            matrix[row_idx, base_mom + 1] = 1.0 if cum_vals[j] <= 0 else 0.0
+
+            base_val = 4 * n_a + 2 * j
+            matrix[row_idx, base_val] = 1.0 if value_ranks[j] <= n_assets / 2 else 0.0
+            matrix[row_idx, base_val + 1] = 1.0 if value_ranks[j] > n_assets / 2 else 0.0
+
+            base_vol = 6 * n_a + 2 * j
+            matrix[row_idx, base_vol] = 1.0 if vol_vals[j] >= vol_median else 0.0
+            matrix[row_idx, base_vol + 1] = 1.0 if vol_vals[j] < vol_median else 0.0
+
+    return pd.DataFrame(matrix, index=returns.index[effective_window:], columns=col_order)
 
 
 def _size_rank_to_exposure(ranks: pd.Series) -> pd.DataFrame:
@@ -502,7 +511,9 @@ def calculate_regression_attribution(
     else:
         port_ret = portfolio_returns if isinstance(portfolio_returns, pd.Series) else portfolio_returns.mean(axis=1)
 
-    portfolio_return = float(np.mean(port_ret))
+    port_arr = np.asarray(port_ret, dtype=float)
+    finite_port = port_arr[np.isfinite(port_arr)]
+    portfolio_return = float(np.mean(finite_port)) if len(finite_port) > 0 else float("nan")
     attributions = {}
 
     for style in style_returns.columns:
@@ -515,9 +526,9 @@ def calculate_regression_attribution(
             attributions[style] = 0.0
             continue
 
-        pr = port_ret.loc[common_idx].values
-        sr = style_returns[style].loc[common_idx].values
-        valid_mask = ~(np.isnan(pr) | np.isnan(sr))
+        pr = np.asarray(port_ret.loc[common_idx], dtype=float)
+        sr = np.asarray(style_returns[style].loc[common_idx], dtype=float)
+        valid_mask = np.isfinite(pr) & np.isfinite(sr)
         if valid_mask.sum() < 3:
             attributions[style] = 0.0
             continue
